@@ -111,21 +111,72 @@ function commandPaletteItems() {
   [...$('moreMenu').children].forEach(el => {
     if (el.classList.contains('menu-label')) group = el.textContent.trim();
     if (el.tagName === 'BUTTON' && !el.classList.contains('hidden') && !el.disabled && el.id !== 'commandPaletteBtn') {
-      items.push({group, label: el.textContent.trim(), run: () => el.click()});
+      items.push({group, label: el.textContent.trim(), shortcut: el.dataset.shortcut || '', run: () => el.click()});
     }
   });
-  document.querySelectorAll('[data-workspace]').forEach(el => items.push({group:'视图', label:el.textContent.trim(), run:() => el.click()}));
-  chapters.forEach(c => items.push({group:'章节', label:`第${c.ord}章 ${c.title}`, run:async () => {
+  document.querySelectorAll('[data-workspace]').forEach(el => {
+    const label = el.textContent.trim();
+    if (label) items.push({group: '视图', label, run: () => el.click()});
+  });
+  items.push(
+    {group: '快捷', label: '开关 AI 助手', shortcut: 'Alt+A', run: () => toggleAISide()},
+    {group: '快捷', label: '开关目录侧栏', shortcut: 'Alt+S', run: () => toggleSidebar()},
+    {group: '快捷', label: '打开本章资料', run: () => openStoryDrawer()},
+    {group: '快捷', label: '新建章节', run: () => newChapter()},
+  );
+  if (typeof availableModelIds !== 'undefined' && availableModelIds.length > 1) {
+    availableModelIds.forEach(modelId => items.push({
+      group: '模型',
+      label: modelId === activeModelId ? `${modelId}（当前）` : `切换模型 · ${modelId}`,
+      run: () => switchActiveModel(modelId),
+    }));
+  }
+  chapters.forEach(c => items.push({group: '章节', label: `第${c.ord}章 ${c.title}`, run: async () => {
     if ($('app').classList.contains('production-open')) {
       await closeProductionCanvas();
       if ($('app').classList.contains('production-open')) return;
     }
     await selectChapter(c.id);
   }}));
+  if (typeof entitiesCache !== 'undefined') {
+    entitiesCache.filter(e => e.kind === '人物').forEach(entity => items.push({
+      group: '人物',
+      label: entity.summary ? `${entity.name} · ${entity.summary.slice(0, 24)}` : entity.name,
+      run: async () => {
+        if (!await openProductionCanvas()) return;
+        await setProductionSection('canon');
+        await inspectProductionCharacter(entity.id);
+      },
+    }));
+  }
+  if (typeof productionCards !== 'undefined') {
+    productionCards.forEach(card => items.push({
+      group: productionCategoryLabels?.[card.category] || '设定',
+      label: card.summary ? `${card.name} · ${card.summary.slice(0, 24)}` : card.name,
+      run: async () => {
+        if (!await openProductionCanvas()) return;
+        await setProductionSection('canon');
+        await inspectProductionCard(card.id);
+      },
+    }));
+  }
+  if (typeof storyPlanNodes !== 'undefined') {
+    storyPlanNodes.filter(node => node.status !== 'abandoned').forEach(node => items.push({
+      group: '规划',
+      label: `${storyPlanTypeLabels?.[node.node_type] || '计划'} · ${node.title}`,
+      run: async () => {
+        if (!await openProductionCanvas()) return;
+        await setProductionSection('plan');
+        await inspectStoryPlan(node.id);
+      },
+    }));
+  }
   return items;
 }
 function scoreCommand(item, query) {
   if (!query) return 1;
+  const label = item.label.toLowerCase(), labelIdx = label.indexOf(query);
+  if (labelIdx >= 0) return 2000 - Math.min(labelIdx, 900);
   const text = `${item.group} ${item.label}`.toLowerCase(), index = text.indexOf(query);
   if (index >= 0) return 1000 - Math.min(index, 900);
   let pos = 0;
@@ -143,9 +194,9 @@ function closeCommandPalette() { $('commandOverlay').classList.add('hidden'); }
 function renderCommandPalette(keepActive = false) {
   const query = $('commandInput').value.trim().toLowerCase();
   commandState.shown = commandState.items.map(item => ({item, score:scoreCommand(item, query)}))
-    .filter(row => row.score > 0).sort((a, b) => b.score - a.score).slice(0, 16).map(row => row.item);
+    .filter(row => row.score > 0).sort((a, b) => b.score - a.score).slice(0, 18).map(row => row.item);
   if (!keepActive) commandState.active = 0;
-  $('commandList').innerHTML = commandState.shown.map((item, i) => `<div id="command-${i}" role="option" aria-selected="${i === commandState.active}" class="command-item${i === commandState.active ? ' active' : ''}" data-command="${i}"><small>${esc(item.group)}</small><span>${esc(item.label)}</span></div>`).join('') || '<div class="empty">没有匹配的操作或章节</div>';
+  $('commandList').innerHTML = commandState.shown.map((item, i) => `<div id="command-${i}" role="option" aria-selected="${i === commandState.active}" class="command-item${i === commandState.active ? ' active' : ''}" data-command="${i}"><small>${esc(item.group)}</small><span>${esc(item.label)}</span>${item.shortcut ? `<kbd>${esc(item.shortcut)}</kbd>` : ''}</div>`).join('') || '<div class="empty">没有匹配的操作、章节或设定</div>';
   $('commandInput').setAttribute('aria-activedescendant', commandState.shown.length ? `command-${commandState.active}` : '');
   $('commandList').querySelector('.active')?.scrollIntoView({block:'nearest'});
 }

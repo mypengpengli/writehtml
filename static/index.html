@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>写作</title>
   <!-- 入口 HTML 不缓存，资源 URL 带版本号，避免发布后新 DOM 误用浏览器中的旧 CSS/JS。 -->
-  <link rel="stylesheet" href="style.css?v=workspace-tools-20261115-1">
-  <link rel="stylesheet" href="workspace.css?v=workspace-tools-20261115-1">
+  <link rel="stylesheet" href="style.css?v=studio-20261130-1">
+  <link rel="stylesheet" href="workspace.css?v=studio-20261130-1">
   <style>
     /* 资源更新中的故障保护：旧样式短暂命中缓存时，工作台也绝不能参与主布局。 */
     #storyDrawer { position: fixed; z-index: 46; top: 0; right: 0; width: min(520px, calc(100vw - 280px)); height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); transform: translateX(104%); }
@@ -15,15 +15,15 @@
     #storyDrawer .story-form-grid, #storyDrawer .relation-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     #storyDrawer input, #storyDrawer textarea, #storyDrawer select { max-width: 100%; min-width: 0; }
     #storyDrawer .story-tabs { display: flex; overflow-x: auto; }
-    #storyDrawer .story-tab { flex: 0 0 auto; min-width: 64px; }
+    #storyDrawer .story-tab { flex: 1 1 0; min-width: 0; }
     @media (min-width: 701px) {
       #app.story-open .sidebar { order: 0; }
-      #app.story-open #storyDrawer { position: relative; z-index: 0; inset: auto; order: 1; flex: 0 0 460px; width: 460px; height: auto; min-height: 0; transform: none; }
+      #app.story-open #storyDrawer { position: relative; z-index: 0; inset: auto; order: 1; flex: 0 0 420px; width: 420px; height: auto; min-height: 0; transform: none; }
       #app.story-open .main { order: 2; }
       #app.story-open .ai-side { order: 3; }
     }
     @media (min-width: 701px) and (max-width: 1540px) {
-      #app.story-open #storyDrawer { flex-basis: 400px; width: 400px; }
+      #app.story-open #storyDrawer { flex-basis: 380px; width: 380px; }
     }
     @media (max-width: 700px) {
       #storyDrawer { top: 0; right: 0; width: 100vw; height: 100dvh; transform: translateX(100%); }
@@ -36,21 +36,26 @@
 
   <!-- 登录 -->
   <div id="login" class="screen">
-    <h1 data-ic="feather" data-label="写作"></h1>
-    <div id="loginForm">
-      <input id="user" placeholder="用户名" onkeydown="if(event.key==='Enter')doLogin()">
-      <input id="pwd" type="password" placeholder="密码" onkeydown="if(event.key==='Enter')doLogin()">
-      <button onclick="doLogin()">登录</button>
-      <a id="toRegister" href="#" class="link hidden" onclick="showRegister();return false">注册账号</a>
+    <div class="login-card">
+      <div class="login-brand">
+        <h1 data-ic="feather" data-label="写作"></h1>
+        <p class="login-sub">长篇创作工作台 · AI 协同改稿与世界观连续性</p>
+      </div>
+      <div id="loginForm">
+        <input id="user" placeholder="用户名" autocomplete="username" onkeydown="if(event.key==='Enter')doLogin()">
+        <input id="pwd" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+        <button class="btn-primary" onclick="doLogin()">登录</button>
+        <a id="toRegister" href="#" class="link hidden" onclick="showRegister();return false">注册账号</a>
+      </div>
+      <div id="registerForm" class="hidden">
+        <input id="regUser" placeholder="用户名（≥2位）" autocomplete="username">
+        <input id="regPwd" type="password" placeholder="密码（≥4位）" autocomplete="new-password">
+        <input id="regCode" placeholder="注册码">
+        <button class="btn-primary" onclick="doRegister()">注册并登录</button>
+        <a href="#" class="link" onclick="showLogin();return false">返回登录</a>
+      </div>
+      <p id="loginMsg" class="msg"></p>
     </div>
-    <div id="registerForm" class="hidden">
-      <input id="regUser" placeholder="用户名（≥2位）">
-      <input id="regPwd" type="password" placeholder="密码（≥4位）">
-      <input id="regCode" placeholder="注册码">
-      <button onclick="doRegister()">注册并登录</button>
-      <a href="#" class="link" onclick="showLogin();return false">返回登录</a>
-    </div>
-    <p id="loginMsg" class="msg"></p>
   </div>
 
   <!-- 主界面 -->
@@ -85,19 +90,20 @@
         <div class="menu-wrap">
           <button class="ic" data-ic="more" onclick="toggleMoreMenu(event)" title="更多（Ctrl/⌘+K 搜索操作）"></button>
           <div id="moreMenu" class="menu hidden">
-            <button id="commandPaletteBtn" data-ic="search" data-label="搜索操作 / 章节" onclick="openCommandPalette()"></button>
-            <div class="menu-label">视图</div>
+            <button id="commandPaletteBtn" data-ic="search" data-label="搜索操作 / 章节" data-shortcut="⌘K" onclick="openCommandPalette()"></button>
+            <div class="menu-label">视图与排版</div>
             <button id="themeBtn" data-ic="moon" data-label="明暗主题" onclick="toggleTheme();closeMoreMenu()"></button>
             <button id="fontBtn" data-ic="type" data-label="衬线字体" onclick="toggleFont();closeMoreMenu()"></button>
-            <button data-ic="focus" data-label="专注模式" onclick="toggleFocus();closeMoreMenu()"></button>
+            <button data-ic="focus" data-label="专注模式" data-shortcut="Alt+F" onclick="toggleFocus();closeMoreMenu()"></button>
             <button data-ic="book" data-label="阅读模式" onclick="toggleRead();closeMoreMenu()"></button>
             <div class="menu-sep"></div>
-            <div class="menu-label">本章</div>
+            <div class="menu-label">本章操作</div>
             <button data-ic="note" data-label="本章备注" onclick="toggleNotes();closeMoreMenu()"></button>
             <button data-ic="scissors" data-label="在光标处拆章" onclick="splitChapter();closeMoreMenu()"></button>
             <button data-ic="bookmark" data-label="存为版本" onclick="saveRevision();closeMoreMenu()"></button>
             <button data-ic="clock" data-label="历史版本" onclick="showRevisions();closeMoreMenu()"></button>
-            <button id="writingScanBtn" data-ic="eye" data-label="文字检查" onclick="runWritingScan();closeMoreMenu()"></button>
+            <button id="writingScanBtn" data-ic="eye" data-label="文字检查" data-shortcut="免费本地" onclick="runWritingScan();closeMoreMenu()"></button>
+            <button data-ic="sparkles" data-label="同步本章状态" data-shortcut="World State" onclick="syncCurrentChapterWorldState();closeMoreMenu()"></button>
             <div class="menu-sep"></div>
             <div class="menu-label">导出</div>
             <button data-ic="download" data-label="本章 TXT" onclick="exportChap('txt');closeMoreMenu()"></button>
@@ -108,6 +114,7 @@
             <div class="menu-label">创作资料</div>
             <button data-ic="archive" data-label="资料中心" onclick="openMaterialHub();closeMoreMenu()"></button>
             <button data-ic="bulb" data-label="灵感库" onclick="openInspirationLibrary();closeMoreMenu()"></button>
+            <button data-ic="image" data-label="图片素材库" onclick="openResourceImageGallery();closeMoreMenu()"></button>
             <button data-ic="image" data-label="全书角色图库" onclick="openCharacterImageLibrary();closeMoreMenu()"></button>
             <button data-ic="book" data-label="拆书引擎" onclick="openDisassembly();closeMoreMenu()"></button>
             <button data-ic="sparkles" data-label="AI Skills" onclick="openSkills();closeMoreMenu()"></button>
@@ -126,7 +133,15 @@
       <div class="micbar editorbar">
         <span class="tool-group edit-tools">
           <button class="ic" data-ic="undo" onclick="undo()" title="撤销最近一段"></button>
-          <button class="ic" data-ic="search" onclick="toggleFind()" title="查找替换"></button>
+          <button class="ic" data-ic="search" onclick="toggleFind()" title="查找替换（Ctrl/⌘+F / Ctrl+H）"></button>
+          <button class="ic" id="notesToggleBtn" data-ic="note" onclick="toggleNotes()" title="本章备注（作为 AI 上下文）"></button>
+          <select id="editorStageSelect" class="editor-stage-select" aria-label="本章写作阶段" title="切换本章阶段" onchange="setWorkflowStatus(this.value)">
+            <option value="planning">规划</option>
+            <option value="drafting">写作</option>
+            <option value="review">复核</option>
+            <option value="final">定稿</option>
+          </select>
+          <button id="editorAttentionBtn" class="editor-attention-btn hidden" onclick="openChapterAttention()" title="本章有待复核或待确认事项"></button>
         </span>
         <span id="micStatus" class="status"></span>
         <span id="selectionTools" class="tool-group selection-tools hidden">
@@ -140,7 +155,13 @@
           <button class="ic" data-ic="pen" data-label="改写" onclick="processSelection('改写', $('rwStyle').value)" title="把选中的段落换成上面的风格"></button>
         </span>
         <span id="wcMini" class="wc-mini"></span>
+        <span class="tool-group chapter-pager">
+          <button id="prevChapBtn" class="ic" data-ic="chevL" onclick="stepChapter(-1)" title="上一章（Alt+[）" aria-label="上一章"></button>
+          <button id="nextChapBtn" class="ic" data-ic="chevR" onclick="stepChapter(1)" title="下一章（Alt+]）" aria-label="下一章"></button>
+        </span>
       </div>
+
+      <button id="focusExitBtn" class="focus-exit-btn" data-ic="focus" data-label="退出专注" onclick="toggleFocus()" title="退出专注模式（Esc）"></button>
 
       <div id="findBar" class="findbar hidden">
         <input id="findInput" placeholder="查找…" oninput="doFindDebounced()">
@@ -280,31 +301,27 @@
 
     <div class="ai-backdrop" onclick="toggleAISide()"></div>
     <aside id="aiSide" class="ai-side">
+      <div id="aiResizer" class="ai-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整 AI 助手宽度" title="拖动调整宽度（双击恢复默认）"></div>
       <div class="ai-head">
-        <span data-ic="bot" data-label="AI 助手"></span>
+        <span class="ai-head-brand">
+          <span data-ic="bot" data-label="AI 助手"></span>
+          <span id="agentScopeBadge" class="agent-scope-badge" title="当前会话绑定的作品或章节范围"></span>
+        </span>
         <span class="ai-head-tools">
-          <button class="ic" data-ic="sparkles" onclick="openSkillPicker()" title="选择本轮 AI Skill"></button>
+          <button class="ic ai-skill-btn" id="aiSkillPickerBtn" data-ic="sparkles" onclick="openSkillPicker()" title="选择本轮 AI Skill"></button>
           <button class="ic" data-ic="eye" onclick="openStoryDrawer('context')" title="查看本回合上下文"></button>
           <button class="ic" id="aiTtsBtn" data-ic="mute" onclick="toggleAiTts()" title="自动朗读"></button>
           <button class="ic" data-ic="x" onclick="toggleAISide()" title="收起"></button>
         </span>
       </div>
-      <div class="agent-model-row">
-        <label for="agentModelSwitch">模型</label>
-        <select id="agentModelSwitch" class="model-switch" onchange="switchActiveModel(this.value)" aria-label="切换当前 AI 模型"></select>
-        <button class="ic" data-ic="settings" onclick="openSettings()" title="管理常用模型 ID"></button>
-      </div>
-      <div class="agent-session-row">
-        <select id="agentSessionSwitch" onchange="switchAgentSession(this.value)" aria-label="切换 AI 会话" title="切换当前章节的 AI 会话">
+      <div class="agent-controls-row">
+        <select id="agentModelSwitch" class="model-switch" onchange="switchActiveModel(this.value)" aria-label="切换当前 AI 模型" title="切换当前 AI 模型"></select>
+        <select id="agentSessionSwitch" onchange="switchAgentSession(this.value)" aria-label="切换 AI 会话" title="切换当前范围的 AI 会话">
           <option value="">新会话</option>
         </select>
         <button class="ic" data-ic="plus" onclick="newAgentSession()" title="新建会话"></button>
-        <button class="ic" data-ic="clock" onclick="openAgentSessions()" title="查看全部会话"></button>
-      </div>
-      <div id="agentConversationModes" class="agent-conversation-modes" role="group" aria-label="本次对话的历史模式">
-        <button class="active" data-mode="standard" onclick="setAgentConversationMode('standard')" title="使用当前会话的历史记录">继续</button>
-        <button data-mode="ignore_history" onclick="setAgentConversationMode('ignore_history')" title="本次不读取旧聊天，但会把结果保存在当前会话">无历史</button>
-        <button data-mode="temporary" onclick="setAgentConversationMode('temporary')" title="本次不读取旧聊天，也不保存问答">临时一问</button>
+        <button class="ic" data-ic="clock" onclick="openAgentSessions()" title="管理全部会话"></button>
+        <button class="ic" data-ic="settings" onclick="openSettings()" title="模型与联网设置"></button>
       </div>
       <button id="agentSummaryBar" class="agent-summary-bar hidden" onclick="openAgentSessions()" title="查看已压缩的早期对话摘要">
         <span data-ic="archive"></span><span>早期对话已压缩</span><span data-ic="chevR"></span>
@@ -322,11 +339,16 @@
       <div id="agentDocuments" class="agent-documents hidden" aria-label="本轮附件"></div>
       <div id="voiceTrace" class="voice-trace hidden" aria-live="polite"></div>
       <div class="chat-input-row">
-        <textarea id="agentInput" rows="2" placeholder="说说你想写什么或修改哪里…"
+        <textarea id="agentInput" rows="2" placeholder="说说你想写什么或修改哪里…（Enter 发送，Shift+Enter 换行）"
                   onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAgent()}"></textarea>
         <button class="ic" id="agentDocumentBtn" data-ic="paperclip" onclick="chooseAgentDocuments()" title="添加 TXT、Markdown、Word 或 PDF 作为本轮资料"></button>
         <button class="ic" id="agentMicBtn" data-ic="mic" onclick="toggleAgentMic()" title="语音输入"></button>
-        <button id="sendBtn" onclick="sendAgent()">发送</button>
+        <div id="agentConversationModes" class="agent-conversation-modes" role="group" aria-label="本次对话的历史模式">
+          <button class="active" data-mode="standard" onclick="setAgentConversationMode('standard')" title="读取并延续当前会话的历史记录">继续</button>
+          <button data-mode="ignore_history" onclick="setAgentConversationMode('ignore_history')" title="本轮不读取旧聊天，但结果仍保存在当前会话">无历史</button>
+          <button data-mode="temporary" onclick="setAgentConversationMode('temporary')" title="本轮不读取旧聊天，也不保存问答">临时一问</button>
+        </div>
+        <button id="sendBtn" class="btn-primary" onclick="sendAgent()">发送</button>
       </div>
       <input id="agentDocumentFiles" class="hidden" type="file" multiple
              accept=".txt,.md,.docx,.pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
@@ -339,6 +361,7 @@
       <div class="story-head">
         <span data-ic="panel" data-label="本章资料"></span>
         <span class="story-head-actions">
+          <button id="storySyncWorldBtn" class="ic" data-ic="sparkles" onclick="syncCurrentChapterWorldState()" title="一次统一分析本章剧情、人物、记忆与场景（World State）"></button>
           <button class="ic" data-ic="refresh" onclick="refreshStoryDrawer()" title="刷新当前面板"></button>
           <button class="ic" data-ic="x" onclick="closeStoryDrawer()" title="关闭"></button>
         </span>
@@ -355,7 +378,7 @@
         <section id="storyPanelPlot" class="story-panel">
           <div class="story-panel-head">
             <label>查看时点<select id="plotStateChapter" onchange="changePlotStateChapter()"></select></label>
-            <button id="plotStateAnalyzeBtn" class="ic" data-ic="sparkles" onclick="analyzePlotState()" title="提取本章剧情推进"></button>
+            <button id="plotStateAnalyzeBtn" class="ic" data-ic="sparkles" onclick="analyzePlotState()" title="仅提取本章剧情推进（推荐使用顶部「统一分析」一次同步全量状态）"></button>
           </div>
           <div id="plotStateMeta" class="story-meta"></div>
           <div id="plotStateProposals" class="story-proposals"></div>
@@ -396,8 +419,13 @@
             <label>工作流目标<textarea id="workflowGoal" placeholder="本章当前要处理的工作"></textarea></label>
             <label>复核备注<textarea id="workflowSummary" placeholder="作者的工作备注，不作为正文事实摘要"></textarea></label>
             <div class="set-actions">
-              <button id="workflowSaveBtn" onclick="saveWorkflow()">保存工作状态</button>
-              <button id="workflowReviewBtn" onclick="runChapterReview()">AI 复核</button>
+              <button id="workflowSaveBtn" class="btn-primary" onclick="saveWorkflow()">保存工作状态</button>
+              <button id="workflowReviewBtn" onclick="runChapterReview()" title="检查本章事实连续性并生成待确认变化">一致性复核</button>
+            </div>
+            <div class="workflow-quick-links">
+              <button class="btn-soft" onclick="runWritingScan()" title="免费本地规则检查，不调模型">本地文字检查</button>
+              <button class="btn-soft" onclick="runWritingQualityReview('chapter', currentChapterId)" title="按需模型主观文学评分，不改正文">正文体检</button>
+              <button class="btn-soft" onclick="syncCurrentChapterWorldState()" title="一次统一提取剧情、人物、记忆与场景">分析本章状态</button>
             </div>
             <span id="workflowMsg" class="msg"></span>
           </div>
@@ -407,7 +435,7 @@
           <div class="story-panel-head">
             <label>查看时点<select id="storyMemoryChapter" onchange="changeStoryMemoryChapter()"></select></label>
             <span class="story-head-actions">
-              <button id="storyMemoryAnalyzeBtn" class="ic" data-ic="sparkles" onclick="analyzeStoryMemories()" title="分析本章故事记忆"></button>
+              <button id="storyMemoryAnalyzeBtn" class="ic" data-ic="sparkles" onclick="analyzeStoryMemories()" title="仅提取本章故事记忆（推荐使用顶部「统一分析」一次同步全量状态）"></button>
               <button id="storyMemoryStaleBtn" class="ic" data-ic="alert" onclick="markStoryMemoryStale()" title="标记当前章发生重大修改"></button>
             </span>
           </div>
@@ -653,17 +681,25 @@
   <div id="outlineOverlay" class="overlay sandbox-overlay hidden">
     <div class="sandbox-shell">
       <div class="overlay-head sandbox-head">
-        <span><b>剧情推演沙盘</b><small id="sandboxSaveStatus">自动保存</small></span>
+        <span class="sandbox-head-title">
+          <b>剧情推演沙盘</b>
+          <small id="sandboxSaveStatus" class="sandbox-save-pill">自动保存</small>
+          <button id="sandboxConflictCopyBtn" class="ic hidden" data-ic="copy" data-label="另存副本" onclick="forkConflictedSandbox()" title="将当前修改另存为新沙盘"></button>
+        </span>
         <span class="overlay-head-actions">
+          <button class="ic" data-ic="plus" data-label="起点" onclick="addSandboxRoot()" title="新增根节点"></button>
+          <button class="ic" data-ic="branch" data-label="分支" onclick="addSandboxBranch()" title="为当前节点添加分支"></button>
+          <button class="ic sandbox-ai-head-btn btn-primary" data-ic="sparkles" data-label="AI 推演" onclick="focusSandboxAi()"></button>
+          <button class="ic" data-ic="nodes" data-label="整理" onclick="autoLayoutSandbox()" title="自动整理树形布局"></button>
           <button class="ic" data-ic="bot" data-label="AI 助手" onclick="toggleAISide()"></button>
-          <button class="ic" onclick="syncSandboxChapters()">同步章节</button>
-          <button class="ic" onclick="addSandboxRoot()">新增根节点</button>
-          <button class="ic" onclick="addSandboxBranch()">添加分支</button>
-          <button class="ic sandbox-ai-head-btn" data-ic="sparkles" data-label="AI 推演" onclick="focusSandboxAi()"></button>
-          <button class="ic" onclick="autoLayoutSandbox()">整理布局</button>
-          <button class="ic" onclick="exportSandboxTree()">导出整树</button>
-          <button id="sandboxSaveBtn" onclick="saveOutlineSandbox()">保存</button>
-          <button id="sandboxConflictCopyBtn" class="ic hidden" data-ic="copy" onclick="forkConflictedSandbox()" title="将当前修改另存为新沙盘"></button>
+          <details class="sandbox-more-menu">
+            <summary class="ic" aria-label="更多沙盘操作" title="更多沙盘操作">⋯</summary>
+            <div class="sandbox-more-list">
+              <button onclick="syncSandboxChapters();this.closest('details').removeAttribute('open')">同步正文章节</button>
+              <button onclick="exportSandboxTree();this.closest('details').removeAttribute('open')">导出整树 Markdown</button>
+              <button id="sandboxSaveBtn" onclick="saveOutlineSandbox();this.closest('details').removeAttribute('open')">立即保存</button>
+            </div>
+          </details>
           <button class="ic" data-ic="x" onclick="closeOutlineSandbox()" title="关闭"></button>
         </span>
       </div>
@@ -713,11 +749,13 @@
             <label>走向<select id="sandboxNodeDirection" onchange="updateSelectedSandboxNode()"><option value="">未指定</option><option value="推进">推进 · 绿色</option><option value="发散">发散 · 橙色</option><option value="收束">收束 · 青色</option><option value="主线">主线 · 蓝色</option></select></label>
             <label>推演时点<select id="sandboxNodeContextChapter" onchange="updateSelectedSandboxNode()"></select></label>
             <label>涉及角色<input id="sandboxNodeCharacters" maxlength="1000" oninput="updateSelectedSandboxNode()" placeholder="林晚、顾川"></label>
-            <div class="set-actions">
+            <div class="set-actions sandbox-node-actions">
               <button id="sandboxOpenChapterBtn" class="ic" onclick="openSandboxChapter()">打开章节</button>
               <button id="sandboxOpenPlanBtn" class="ic hidden" onclick="openSandboxPlan()">打开规划</button>
-              <select id="sandboxAdoptMode" aria-label="采纳方式"><option value="plan">采纳为规划</option><option value="plan_chapter">规划并新建章节</option><option value="update_plan">更新已关联规划</option></select>
-              <button id="sandboxAdoptBtn" onclick="adoptSandboxNode()">采纳</button>
+              <div class="sandbox-adopt-group">
+                <select id="sandboxAdoptMode" aria-label="采纳方式" onchange="syncSandboxAdoptButton()"><option value="plan">采纳为规划</option><option value="plan_chapter">规划并新建章节</option><option value="update_plan">更新已关联规划</option></select>
+                <button id="sandboxAdoptBtn" class="btn-primary" onclick="adoptSandboxNode()">采纳</button>
+              </div>
               <button class="ic" onclick="exportSandboxTree(selectedSandboxNodeId)">导出此分支</button>
               <button class="ic danger-lite" onclick="deleteSelectedSandboxNode()">删除节点</button>
             </div>
@@ -1017,65 +1055,86 @@
 
   <!-- 模型与联网设置 -->
   <div id="setOverlay" class="overlay hidden">
-    <div class="overlay-card">
+    <div class="overlay-card settings-card">
       <div class="overlay-head"><span>模型与联网设置</span><button class="ic" data-ic="x" onclick="closeSettings()" title="关闭"></button></div>
-      <div class="set-form">
-        <p class="set-hint">文字模型用于 AI 助手和改稿，可填写你的 OpenAI 兼容中转站。勾选“直接发送语音”时，录音会原样交给当前模型；不勾选才使用下方转写服务。</p>
-        <label>文字 / Agent Base URL</label>
-        <input id="setBaseUrl" placeholder="https://api.deepseek.com/v1">
-        <label>文字 / Agent API Key</label>
-        <input id="setApiKey" type="password" placeholder="sk-…（已设置则显示 ****，留空=不改）">
-        <label>当前模型 ID</label>
-        <input id="setModel" list="modelIdOptions" placeholder="deepseek-chat" onchange="loadModelRuntimeFields(this.value)">
-        <label>常用模型 ID</label>
-        <textarea id="setModels" rows="4" placeholder="每行一个模型 ID，例如：&#10;deepseek-chat&#10;qwen-plus"></textarea>
-        <p class="set-hint">保存后可在编辑器顶栏或 AI 助手中快速切换；所有常用模型共用上方 Base URL 和 API Key。</p>
-        <hr class="sep settings-sep">
-        <div class="settings-section-head"><b>上下文</b><span>按当前模型 ID 保存</span></div>
-        <label>模型上下文窗口（Tokens）</label>
-        <input id="setContextWindowTokens" type="number" min="1" step="1000" inputmode="numeric" placeholder="200000">
-        <label>World State 正文上限（字符）</label>
-        <input id="setWorldStateContentChars" type="number" min="1" step="1000" inputmode="numeric" placeholder="30000">
-        <p class="set-hint">上下文窗口用于 Agent 压缩预算；World State 超出上限时保留章节开头和结尾。请按模型能力填写，实际硬限制由模型服务返回。</p>
-        <datalist id="modelIdOptions"></datalist>
-        <hr class="sep settings-sep">
-        <div class="settings-section-head"><b>联网搜索</b><span id="tavilyKeyStatus"></span></div>
-        <label>Tavily API Keys</label>
-        <div class="secret-textarea-wrap">
-          <textarea id="setTavilyKeys" class="secret-textarea" rows="4" spellcheck="false" autocomplete="off" placeholder="每行一个 Key"></textarea>
-          <button id="toggleTavilyKeysBtn" type="button" class="ic" data-ic="eye" onclick="toggleTavilyKeyVisibility()" title="显示输入内容"></button>
-        </div>
-        <p class="set-hint">输入内容会整体替换当前 Key 池；留空则保持不变。Agent 会逐次轮换，当前 Key 不可用时自动尝试下一条。</p>
-        <label id="clearTavilyKeysRow" class="set-row hidden"><input id="clearTavilyKeys" type="checkbox"> 清空我保存的搜索 Key</label>
-        <hr class="sep settings-sep">
-        <div class="settings-section-head"><b>角色生图</b><span>OpenAI 兼容接口</span></div>
-        <label>生图服务 Base URL</label>
-        <input id="setImageBaseUrl" placeholder="留空则沿用文字模型 Base URL">
-        <label>生图服务 API Key</label>
-        <input id="setImageApiKey" type="password" placeholder="留空则沿用文字模型 Key">
-        <label>生图模型 ID</label>
-        <input id="setImageModel" placeholder="例如：gpt-image-1 或中转站提供的模型 ID">
-        <label>默认图片尺寸</label>
-        <select id="setImageSize"><option>1024x1024</option><option>1024x1536</option><option>1536x1024</option><option>512x512</option><option>auto</option></select>
-        <p class="set-hint">请求会发送到 <code>Base URL/images/generations</code>。地址与 Key 留空时沿用文字模型配置，但仍需填写实际可用的生图模型 ID。</p>
-        <hr class="sep settings-sep">
-        <label class="set-row voice-mode-row"><input id="setVoiceDirect" type="checkbox" onchange="updateVoiceSettingHint()"> 直接发送语音给 AI（不转写）</label>
-        <p id="voiceModeHint" class="set-hint voice-mode-hint"></p>
-        <div id="asrSettings">
-        <label>转写服务 Base URL（可用中转站）</label>
-        <input id="setAsrBaseUrl" placeholder="留空则沿用上方中转站 Base URL">
-        <label>转写服务 API Key</label>
-        <input id="setAsrApiKey" type="password" placeholder="留空则沿用上方中转站 Key">
-        <label>转写模型 ID</label>
-        <input id="setAsrModel" placeholder="填写中转站实际支持的模型 ID">
-        <p class="set-hint">模型 ID 可自由填写，不要求 OpenAI 官方 Key；但该中转站必须实际支持 OpenAI 兼容的 <code>/audio/transcriptions</code> 接口。</p>
-        <label class="set-row"><input id="setVoiceAuto" type="checkbox"> 转写完成后自动发送给 AI</label>
-        </div>
-        <div class="set-actions">
-          <button onclick="saveSettings()">保存</button>
-          <button class="ic" onclick="closeSettings()">取消</button>
-        </div>
+      <div class="settings-tabs" role="tablist" aria-label="设置分类">
+        <button type="button" role="tab" class="active" data-settings-tab="model" aria-selected="true" onclick="selectSettingsTab('model')">文字模型</button>
+        <button type="button" role="tab" data-settings-tab="context" aria-selected="false" onclick="selectSettingsTab('context')">上下文</button>
+        <button type="button" role="tab" data-settings-tab="image" aria-selected="false" onclick="selectSettingsTab('image')">角色生图</button>
+        <button type="button" role="tab" data-settings-tab="voice" aria-selected="false" onclick="selectSettingsTab('voice')">语音设置</button>
+        <button type="button" role="tab" data-settings-tab="search" aria-selected="false" onclick="selectSettingsTab('search')">联网搜索</button>
+      </div>
+      <div class="set-form settings-body">
+        <section class="settings-panel" data-settings-panel="model">
+          <p class="set-hint">文字模型用于 AI 助手和改稿，支持任意 OpenAI 兼容中转站。常用模型保存后可在编辑器顶栏或 AI 侧栏一键切换。</p>
+          <label>文字 / Agent Base URL</label>
+          <input id="setBaseUrl" placeholder="https://api.deepseek.com/v1">
+          <label>文字 / Agent API Key</label>
+          <input id="setApiKey" type="password" placeholder="sk-…（已设置则显示 ****，留空=不改）">
+          <label>当前模型 ID</label>
+          <input id="setModel" list="modelIdOptions" placeholder="deepseek-chat" onchange="loadModelRuntimeFields(this.value)">
+          <label>常用模型 ID（每行一个）</label>
+          <textarea id="setModels" rows="4" placeholder="每行一个模型 ID，例如：&#10;deepseek-chat&#10;qwen-plus"></textarea>
+          <p class="set-hint">所有常用模型共用上方 Base URL 和 API Key。</p>
+          <datalist id="modelIdOptions"></datalist>
+        </section>
+
+        <section class="settings-panel hidden" data-settings-panel="context">
+          <div class="settings-section-head"><b>上下文与分析预算</b><span>按当前模型 ID 保存</span></div>
+          <p class="set-hint">上下文窗口用于 Agent 自动压缩预算（约达 90% 时压缩早期历史）；World State 超出上限时保留章节开头与结尾。</p>
+          <label>模型上下文窗口（Tokens）</label>
+          <input id="setContextWindowTokens" type="number" min="1" step="1000" inputmode="numeric" placeholder="200000">
+          <label>World State 正文上限（字符）</label>
+          <input id="setWorldStateContentChars" type="number" min="1" step="1000" inputmode="numeric" placeholder="30000">
+          <p class="set-hint">请按实际模型能力填写，硬限制由模型服务端决定。</p>
+        </section>
+
+        <section class="settings-panel hidden" data-settings-panel="image">
+          <div class="settings-section-head"><b>角色与设定生图</b><span>OpenAI 兼容接口</span></div>
+          <p class="set-hint">请求发送到 <code>Base URL/images/generations</code>。地址与 Key 留空时沿用文字模型配置，仍需填写可用的生图模型 ID。</p>
+          <label>生图服务 Base URL</label>
+          <input id="setImageBaseUrl" placeholder="留空则沿用文字模型 Base URL">
+          <label>生图服务 API Key</label>
+          <input id="setImageApiKey" type="password" placeholder="留空则沿用文字模型 Key">
+          <label>生图模型 ID</label>
+          <input id="setImageModel" placeholder="例如：gpt-image-1 或中转站提供的模型 ID">
+          <label>默认图片尺寸</label>
+          <select id="setImageSize"><option>1024x1024</option><option>1024x1536</option><option>1536x1024</option><option>512x512</option><option>auto</option></select>
+        </section>
+
+        <section class="settings-panel hidden" data-settings-panel="voice">
+          <div class="settings-section-head"><b>智能体语音输入</b><span>默认直发当前模型</span></div>
+          <label class="set-row voice-mode-row"><input id="setVoiceDirect" type="checkbox" onchange="updateVoiceSettingHint()"> 直接发送语音给 AI（不转写）</label>
+          <p id="voiceModeHint" class="set-hint voice-mode-hint"></p>
+          <div id="asrSettings">
+            <label>转写服务 Base URL（可用中转站）</label>
+            <input id="setAsrBaseUrl" placeholder="留空则沿用上方中转站 Base URL">
+            <label>转写服务 API Key</label>
+            <input id="setAsrApiKey" type="password" placeholder="留空则沿用上方中转站 Key">
+            <label>转写模型 ID</label>
+            <input id="setAsrModel" placeholder="填写中转站实际支持的模型 ID">
+            <p class="set-hint">模型 ID 可自由填写，不要求 OpenAI 官方 Key；中转站须支持 OpenAI 兼容的 <code>/audio/transcriptions</code>。</p>
+            <label class="set-row"><input id="setVoiceAuto" type="checkbox"> 转写完成后自动发送给 AI</label>
+          </div>
+        </section>
+
+        <section class="settings-panel hidden" data-settings-panel="search">
+          <div class="settings-section-head"><b>Tavily 联网搜索</b><span id="tavilyKeyStatus"></span></div>
+          <label>Tavily API Keys（每行一个）</label>
+          <div class="secret-textarea-wrap">
+            <textarea id="setTavilyKeys" class="secret-textarea" rows="4" spellcheck="false" autocomplete="off" placeholder="每行一个 Key"></textarea>
+            <button id="toggleTavilyKeysBtn" type="button" class="ic" data-ic="eye" onclick="toggleTavilyKeyVisibility()" title="显示输入内容"></button>
+          </div>
+          <p class="set-hint">输入内容会整体替换当前 Key 池；留空则保持不变。Agent 按请求轮换，故障自动切到下一条。</p>
+          <label id="clearTavilyKeysRow" class="set-row hidden"><input id="clearTavilyKeys" type="checkbox"> 清空我保存的搜索 Key</label>
+        </section>
+      </div>
+      <div class="settings-footer">
         <p id="setMsg" class="msg"></p>
+        <div class="set-actions">
+          <button class="ic" onclick="closeSettings()">取消</button>
+          <button class="btn-primary" onclick="saveSettings()">保存设置</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1117,15 +1176,20 @@
     </div>
   </div>
 
-  <!-- AI 写作工具（校验/摘要，不污染正文） -->
+  <!-- AI 写作工具（校验/摘要/体检，不污染正文） -->
   <div id="aiOverlay" class="overlay hidden">
     <div class="overlay-card">
       <div class="overlay-head"><span>AI 写作工具</span><button class="ic" data-ic="x" onclick="closeAITools()" title="关闭"></button></div>
       <div class="set-form">
-        <p class="set-hint">基于世界设定、创作总则和本章正文。校验只列问题不改字；摘要会填进备注，成为后续 AI 上下文。</p>
+        <p class="set-hint">基于世界设定、创作总则和本章正文，均不修改正文。日常检查建议：先用免费的「本地文字检查」，定稿或改完后用「同步本章状态（World State）」一次更新设定与剧情。</p>
         <div class="set-actions">
-          <button id="aiCheckBtn" onclick="aiCheck()">一致性校验</button>
+          <button id="aiCheckBtn" class="btn-primary" onclick="aiCheck()">一致性校验</button>
           <button id="aiSynBtn" onclick="aiSynopsis()">生成本章摘要</button>
+        </div>
+        <div class="ai-tools-shortcuts">
+          <button class="btn-soft" onclick="closeAITools();runWritingScan()">本地文字检查（免费）</button>
+          <button class="btn-soft" onclick="closeAITools();runWritingQualityReview('chapter', currentChapterId)">按需正文体检</button>
+          <button class="btn-soft" onclick="closeAITools();syncCurrentChapterWorldState()">同步本章状态</button>
         </div>
         <pre id="aiResult" class="ai-result"></pre>
       </div>
@@ -1155,8 +1219,8 @@
   <!-- toast 通知层（替代 alert） -->
   <div id="commandOverlay" class="overlay hidden" onclick="if(event.target===this)closeCommandPalette()" aria-label="搜索操作和章节">
     <div class="overlay-card command-card">
-      <div class="overlay-head"><span>搜索操作和章节</span><button class="ic" data-ic="x" onclick="closeCommandPalette()" title="关闭搜索"></button></div>
-      <input id="commandInput" type="search" placeholder="输入操作或章节名称…" autocomplete="off" aria-label="搜索操作或章节" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="commandList">
+      <div class="overlay-head"><span>搜索操作、章节与设定</span><button class="ic" data-ic="x" onclick="closeCommandPalette()" title="关闭搜索"></button></div>
+      <input id="commandInput" type="search" placeholder="输入操作、章节、人物、设定、规划或模型名称…" autocomplete="off" aria-label="搜索操作或章节" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="commandList">
       <div id="commandList" role="listbox" aria-label="匹配的操作和章节"></div>
       <small class="command-hint">↑↓ 选择 · Enter 执行 · Esc 关闭</small>
     </div>
@@ -1177,15 +1241,15 @@
         <p id="askMsg" class="set-hint"></p>
         <input id="askInput" class="ask-input hidden" onkeydown="if(event.key==='Enter'){event.preventDefault();closeAsk(true)}">
         <div class="set-actions">
-          <button id="askOk" onclick="closeAsk(true)">确定</button>
+          <button id="askOk" class="btn-primary" onclick="closeAsk(true)">确定</button>
           <button class="ic" onclick="closeAsk(false)">取消</button>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="app.js?v=workspace-tools-20261115-1"></script>
-  <script src="resource-images.js?v=workspace-tools-20261115-1"></script>
-  <script src="workspace-tools.js?v=workspace-tools-20261115-1"></script>
+  <script src="app.js?v=studio-20261130-1"></script>
+  <script src="resource-images.js?v=studio-20261130-1"></script>
+  <script src="workspace-tools.js?v=studio-20261130-1"></script>
 </body>
 </html>

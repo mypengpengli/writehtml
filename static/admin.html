@@ -4,30 +4,33 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>后台管理 · 写作</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=studio-20261130-1">
   <style>
     body { background: var(--bg); color: var(--ink); margin: 0; }
-    .adm { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
-    .adm-head { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
-    .adm-head h1 { font-size: 1.25rem; margin: 0; flex: 1; }
-    .adm-head .ic { background: var(--panel); border: 1px solid var(--line); }
-    .adm-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; margin-bottom: 18px; }
-    .adm-card h2 { font-size: 1rem; margin: 0 0 10px; color: var(--accent-text); }
+    .adm { max-width: 980px; margin: 0 auto; padding: 24px 18px 60px; }
+    .adm-head { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+    .adm-head h1 { font-size: 1.25rem; margin: 0; flex: 1; letter-spacing: .01em; }
+    .adm-head .ic { background: var(--panel); border: 1px solid var(--line); text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: var(--r-md); font-size: 13px; }
+    .adm-head .ic:hover { border-color: var(--accent); color: var(--accent-text); }
+    .adm-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 16px 18px; margin-bottom: 18px; box-shadow: var(--shadow-sm); }
+    .adm-card h2 { font-size: 1rem; margin: 0 0 12px; color: var(--accent-text); }
     table.adm-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
-    table.adm-tbl th, table.adm-tbl td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
-    table.adm-tbl th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    table.adm-tbl th, table.adm-tbl td { padding: 9px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    table.adm-tbl th { color: var(--muted); font-weight: 600; white-space: nowrap; font-size: 12px; }
+    table.adm-tbl tbody tr:hover { background: color-mix(in srgb, var(--side-bg) 55%, transparent); }
     table.adm-tbl tr:last-child td { border-bottom: none; }
-    .tag { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--side-bg); color: var(--muted); }
-    .tag.on { background: var(--accent); color: var(--on-accent); }
-    .tag.adm-tag { background: var(--accent-strong); color: var(--on-accent); }
-    .del-btn { border: 1px solid var(--line); background: var(--panel); color: var(--danger); padding: 3px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; }
-    .del-btn:hover { border-color: var(--danger); }
+    .tag { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; background: var(--side-bg); color: var(--muted); }
+    .tag.on { background: var(--success-bg); color: var(--accent-text); font-weight: 600; }
+    .tag.adm-tag { background: var(--accent-strong); color: var(--on-accent); font-weight: 600; }
+    .del-btn { border: 1px solid var(--line); background: var(--panel); color: var(--danger); padding: 4px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 12px; }
+    .del-btn:hover { border-color: var(--danger); background: var(--danger-bg); }
     .muted { color: var(--muted); }
-    .empty { color: var(--muted); padding: 14px 0; text-align: center; }
+    .empty { color: var(--muted); padding: 16px 0; text-align: center; }
     .row-right { display: flex; gap: 6px; justify-content: flex-end; }
     .filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0 10px; color: var(--muted); font-size: 13px; }
     .filter-bar b { color: var(--ink); font-weight: 600; }
     .del-btn.view { color: var(--accent-text); }
+    .del-btn.view:hover { border-color: var(--accent); background: var(--success-bg); }
     #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 80; }
     @media (max-width: 640px) { .hide-sm { display: none; } }
   </style>

@@ -176,7 +176,47 @@ def run_checks(page, output):
     page.set_viewport_size({'width':1100,'height':900})
     page.wait_for_function("Math.abs(parseFloat($('productionCanvas').style.zoom) - productionZoom) < .001")
     expect(page.locator('.production-zoombar')).to_be_visible()
-    print('Workspace tools passed: reorder/failure/scope, daily progress, commands, bounded graph and canvas zoom')
+
+    # Verify new studio ergonomics: tabbed settings, focus mode exit, Ctrl+K character jump + inline edit, plan Ctrl+F
+    page.set_viewport_size({'width':1440,'height':900})
+    page.locator('#productionPlanBtn').click()
+    expect(page.locator('#storyPlanSearch')).to_be_visible()
+    page.keyboard.press('ControlOrMeta+f')
+    expect(page.locator('#storyPlanSearch')).to_be_focused()
+
+    page.keyboard.press('ControlOrMeta+k')
+    expect(page.locator('#commandOverlay')).to_be_visible()
+    page.locator('#commandInput').fill('林晚')
+    expect(page.locator('#commandList [role="option"]').first).to_contain_text('林晚')
+    page.locator('#commandInput').press('Enter')
+    expect(page.locator('#productionCharName')).to_have_value('林晚')
+    page.locator('#productionCharSummary').fill('档案修复师 · 画布就地编辑')
+    page.keyboard.press('ControlOrMeta+s')
+    page.wait_for_function("entitiesCache.some(e => e.name === '林晚' && e.summary === '档案修复师 · 画布就地编辑')")
+
+    page.evaluate('closeProductionCanvas()')
+    page.evaluate("applyTheme('light')")
+    page.evaluate('openSettings("model")')
+    expect(page.locator('#setOverlay')).to_be_visible()
+    expect(page.locator('#setBaseUrl')).to_be_visible()
+    page.locator('[data-settings-tab="voice"]').click()
+    expect(page.locator('#setVoiceDirect')).to_be_visible()
+    expect(page.locator('#setBaseUrl')).to_be_hidden()
+    page.locator('[data-settings-tab="model"]').click()
+    page.screenshot(path=str(output / 'settings-modal.png'))
+    page.keyboard.press('Escape')
+    expect(page.locator('#setOverlay')).to_be_hidden()
+
+    page.evaluate('toggleFocus()')
+    expect(page.locator('#focusExitBtn')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator('#focusExitBtn')).to_be_hidden()
+
+    page.evaluate("() => { if(!$('app').classList.contains('ai-open')) toggleAISide(); applyTheme('dark'); }")
+    expect(page.locator('#agentScopeBadge')).to_be_visible()
+    page.screenshot(path=str(output / 'editor-dark.png'))
+    page.evaluate("applyTheme('light')")
+    print('Workspace tools passed: reorder/failure/scope, daily progress, commands, bounded graph, canvas zoom and studio ergonomics')
 
 
 if __name__ == '__main__':
