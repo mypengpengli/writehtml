@@ -22,6 +22,7 @@ def check_ux_optimization(page, output):
     page.set_viewport_size({'width': 1440, 'height': 900})
     page.reload()
     expect(page.locator('#content')).to_be_visible()
+    page.wait_for_function("chaptersLoadedWorkId === currentWorkId && currentChapterId && $('chapTitle').value")
     page.evaluate("""async () => {
       await flushEditorSave();
       $('content').value = '替换前的段落'; onContentInput(); await flushEditorSave();
