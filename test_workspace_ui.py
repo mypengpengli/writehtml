@@ -15,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from docx import Document
 from PIL import Image
 from test_workspace_tools_ui import run_checks as check_workspace_tools
+from test_editor_flow_ui import check_editor_flow
 
 
 def check_ux_optimization(page, output):
@@ -206,6 +207,7 @@ try:
         raise RuntimeError('Local UI server did not start')
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=os.getenv('BROWSER_CHANNEL') or None)
+        check_editor_flow(browser, base, db, output)
         context = browser.new_context(viewport={'width': 1440, 'height': 900})
         page = context.new_page()
         errors = []

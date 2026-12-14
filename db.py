@@ -6360,8 +6360,10 @@ def list_chapters(wid, user_id):
     with get_conn() as conn:
         if not _work_owned(conn, wid, user_id):
             return None
+        # Match the editor's non-whitespace Unicode code point count.
+        conn.create_function("writing_chars", 1, lambda text: len("".join((text or "").replace("\ufeff", "").split())))
         return [dict(r) for r in conn.execute(
-            "SELECT id, work_id, title, ord, created_at, length(content) AS chars, "
+            "SELECT id, work_id, title, ord, created_at, writing_chars(content) AS chars, "
             "workflow_status, workflow_goal, workflow_summary, workflow_checked_at, "
             "outcome_summary,outcome_source_hash,outcome_source_revision,outcome_updated_at, "
             "branch_of_chapter_id, branch_from_revision_id, content_revision, analysis_status, "
@@ -6796,7 +6798,7 @@ def apply_chapter_edit_proposal(cid, user_id, base_content, operation, result_te
                 content = current[:index] + result_text + current[index + len(old_text):]
             raw = old_text
         snapshot = _add_revision_snapshot(conn, cid)
-        _persist_chapter_content(conn, cid, content, now, "AI 修改正文，需要重新分析", invalidate=True)
+        saved = _persist_chapter_content(conn, cid, content, now, "AI 修改正文，需要重新分析", invalidate=True)
         conn.execute(
             "INSERT INTO segments(chapter_id, raw, result, mode, created_at) VALUES(?,?,?,?,?)",
             (cid, raw, result_text, f"preview:{mode or 'edit'}", now),
@@ -6809,6 +6811,7 @@ def apply_chapter_edit_proposal(cid, user_id, base_content, operation, result_te
             "content": content,
             "title": chapter["title"],
             "revision": snapshot,
+            "content_revision": saved["content_revision"],
         }
 
 

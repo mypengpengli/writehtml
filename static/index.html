@@ -4,9 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>写作</title>
+  <style>html,body{margin:0;height:100%}.hidden{display:none!important}</style>
   <!-- 入口 HTML 不缓存，资源 URL 带版本号，避免发布后新 DOM 误用浏览器中的旧 CSS/JS。 -->
-  <link rel="stylesheet" href="style.css?v=studio-20261130-1">
-  <link rel="stylesheet" href="workspace.css?v=studio-20261130-1">
+  <link rel="stylesheet" href="style.css?v=studio-20261214-1">
+  <link rel="stylesheet" href="workspace.css?v=studio-20261214-1">
   <style>
     /* 资源更新中的故障保护：旧样式短暂命中缓存时，工作台也绝不能参与主布局。 */
     #storyDrawer { position: fixed; z-index: 46; top: 0; right: 0; width: min(520px, calc(100vw - 280px)); height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); transform: translateX(104%); }
@@ -35,15 +36,15 @@
 <body>
 
   <!-- 登录 -->
-  <div id="login" class="screen">
+  <div id="login" class="screen hidden">
     <div class="login-card">
       <div class="login-brand">
         <h1 data-ic="feather" data-label="写作"></h1>
         <p class="login-sub">长篇创作工作台 · AI 协同改稿与世界观连续性</p>
       </div>
       <div id="loginForm">
-        <input id="user" placeholder="用户名" autocomplete="username" onkeydown="if(event.key==='Enter')doLogin()">
-        <input id="pwd" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+        <input id="user" placeholder="用户名" autocomplete="username" onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter')doLogin()">
+        <input id="pwd" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter')doLogin()">
         <button class="btn-primary" onclick="doLogin()">登录</button>
         <a id="toRegister" href="#" class="link hidden" onclick="showRegister();return false">注册账号</a>
       </div>
@@ -62,6 +63,7 @@
   <div id="app" class="hidden">
     <aside id="sidebar" class="sidebar">
       <div class="side-head">
+        <span class="manuscript-seal" aria-hidden="true">稿</span>
         <span id="meName">目录</span>
         <button class="ic" data-ic="plus" data-label="作品" onclick="newWork()" title="新建作品"></button>
       </div>
@@ -70,7 +72,7 @@
         <button data-workspace="canvas" onclick="switchWorkspace('canvas')" title="创作画布" data-ic="nodes" data-label="画布"></button>
         <button data-workspace="inspiration" onclick="switchWorkspace('inspiration')" title="灵感库" data-ic="bulb" data-label="灵感"></button>
       </nav>
-      <label class="chapter-search"><span data-ic="search"></span><input id="chapterSearch" type="search" placeholder="搜索章节或输入章号" aria-label="搜索章节" oninput="renderTree()" onkeydown="if(event.key==='Enter')jumpToChapterSearch()"></label>
+      <label class="chapter-search"><span data-ic="search"></span><input id="chapterSearch" type="search" placeholder="搜索章节或输入章号" aria-label="搜索章节" oninput="renderTree()" onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter')jumpToChapterSearch()"></label>
       <label class="chapter-pending-filter"><input id="chapterPendingOnly" type="checkbox" onchange="renderTree()">仅看待处理章节</label>
       <div id="workTree" class="tree"></div>
     </aside>
@@ -79,11 +81,11 @@
     <main class="main">
       <header class="topbar">
         <button class="ic" data-ic="menu" onclick="toggleSidebar()" title="目录"></button>
-        <input id="chapTitle" class="title-input" placeholder="章节标题">
+        <input id="chapTitle" disabled aria-label="章节标题" class="title-input" placeholder="章节标题">
         <span id="wc" class="wc">0 字</span>
         <span id="saveStat" class="save-stat"></span>
         <select id="modelQuickSwitch" class="model-switch model-switch-top" onchange="switchActiveModel(this.value)" aria-label="切换当前 AI 模型" title="切换当前 AI 模型"></select>
-        <button class="ic top-production" id="productionToggleBtn" data-ic="nodes" onclick="openProductionCanvas()" title="创作生产画布"></button>
+        <button class="ic top-production" id="productionToggleBtn" data-ic="nodes" onclick="openProductionCanvas()" title="创作画布"></button>
         <button class="ic top-workbench" id="storyToggleBtn" data-ic="panel" onclick="toggleStoryDrawer()" title="本章资料"></button>
         <button class="ic top-inspiration" data-ic="bulb" onclick="openInspirationLibrary()" title="灵感库"></button>
         <button class="ic top-ai" id="aiToggleBtn" data-ic="bot" data-label="AI 助手" onclick="toggleAISide()" title="AI 助手（对话即操作）"></button>
@@ -91,46 +93,59 @@
           <button class="ic" data-ic="more" onclick="toggleMoreMenu(event)" title="更多（Ctrl/⌘+K 搜索操作）"></button>
           <div id="moreMenu" class="menu hidden">
             <button id="commandPaletteBtn" data-ic="search" data-label="搜索操作 / 章节" data-shortcut="⌘K" onclick="openCommandPalette()"></button>
-            <div class="menu-label">视图与排版</div>
-            <button id="themeBtn" data-ic="moon" data-label="明暗主题" onclick="toggleTheme();closeMoreMenu()"></button>
-            <button id="fontBtn" data-ic="type" data-label="衬线字体" onclick="toggleFont();closeMoreMenu()"></button>
-            <button data-ic="focus" data-label="专注模式" data-shortcut="Alt+F" onclick="toggleFocus();closeMoreMenu()"></button>
-            <button data-ic="book" data-label="阅读模式" onclick="toggleRead();closeMoreMenu()"></button>
-            <div class="menu-sep"></div>
-            <div class="menu-label">本章操作</div>
-            <button data-ic="note" data-label="本章备注" onclick="toggleNotes();closeMoreMenu()"></button>
-            <button data-ic="scissors" data-label="在光标处拆章" onclick="splitChapter();closeMoreMenu()"></button>
-            <button data-ic="bookmark" data-label="存为版本" onclick="saveRevision();closeMoreMenu()"></button>
-            <button data-ic="clock" data-label="历史版本" onclick="showRevisions();closeMoreMenu()"></button>
             <button id="writingScanBtn" data-ic="eye" data-label="文字检查" data-shortcut="免费本地" onclick="runWritingScan();closeMoreMenu()"></button>
-            <button data-ic="sparkles" data-label="同步本章状态" data-shortcut="World State" onclick="syncCurrentChapterWorldState();closeMoreMenu()"></button>
-            <div class="menu-sep"></div>
-            <div class="menu-label">导出</div>
+            <button data-ic="note" data-label="本章备注" onclick="toggleNotes();closeMoreMenu()"></button>
+            <button class="compact-story-link" data-ic="panel" data-label="本章资料" onclick="openStoryDrawer();closeMoreMenu()"></button>
+            <button data-ic="search" data-label="查找替换" onclick="toggleFind();closeMoreMenu()"></button>
+            <details><summary>导出</summary>
             <button data-ic="download" data-label="本章 TXT" onclick="exportChap('txt');closeMoreMenu()"></button>
             <button data-ic="download" data-label="本章 DOCX" onclick="exportChap('docx');closeMoreMenu()"></button>
             <button data-ic="download" data-label="整本 TXT" onclick="exportChap('work-txt');closeMoreMenu()"></button>
             <button data-ic="download" data-label="整本 DOCX" onclick="exportChap('work-docx');closeMoreMenu()"></button>
-            <div class="menu-sep"></div>
-            <div class="menu-label">创作资料</div>
+            </details>
+            <details><summary>版本与章节</summary>
+            <button data-ic="bookmark" data-label="存为版本" onclick="saveRevision();closeMoreMenu()"></button>
+            <button data-ic="clock" data-label="历史版本" onclick="showRevisions();closeMoreMenu()"></button>
+            <button data-ic="scissors" data-label="在光标处拆章" onclick="splitChapter();closeMoreMenu()"></button>
+            <button data-ic="trash" data-label="回收站" onclick="openTrash();closeMoreMenu()"></button>
+            </details>
+            <details><summary>视图与排版</summary>
+            <button data-ic="focus" data-label="专注模式" data-shortcut="Alt+F" onclick="toggleFocus();closeMoreMenu()"></button>
+            <button data-ic="book" data-label="阅读模式" onclick="toggleRead();closeMoreMenu()"></button>
+            <button id="themeBtn" data-ic="moon" data-label="明暗主题" onclick="toggleTheme();closeMoreMenu()"></button>
+            <button id="fontBtn" data-ic="type" data-label="衬线字体" onclick="toggleFont();closeMoreMenu()"></button>
+            </details>
+            <details><summary>创作资料</summary>
+            <button data-ic="users" data-label="人物与设定" onclick="openCanonWorkspace();closeMoreMenu()"></button>
             <button data-ic="archive" data-label="资料中心" onclick="openMaterialHub();closeMoreMenu()"></button>
             <button data-ic="bulb" data-label="灵感库" onclick="openInspirationLibrary();closeMoreMenu()"></button>
             <button data-ic="image" data-label="图片素材库" onclick="openResourceImageGallery();closeMoreMenu()"></button>
             <button data-ic="image" data-label="全书角色图库" onclick="openCharacterImageLibrary();closeMoreMenu()"></button>
             <button data-ic="book" data-label="拆书引擎" onclick="openDisassembly();closeMoreMenu()"></button>
-            <button data-ic="sparkles" data-label="AI Skills" onclick="openSkills();closeMoreMenu()"></button>
-            <div class="menu-sep"></div>
-            <div class="menu-label">作品与账户</div>
-            <button data-ic="trash" data-label="回收站" onclick="openTrash();closeMoreMenu()"></button>
-            <button data-ic="users" data-label="人物与设定" onclick="openCanonWorkspace();closeMoreMenu()"></button>
+            </details>
+            <details><summary>AI 与模型</summary>
+            <button data-ic="sparkles" data-label="用 AI 更新本章资料" onclick="syncCurrentChapterWorldState();closeMoreMenu()"></button>
             <button data-ic="sparkles" data-label="AI 工具" onclick="openAITools();closeMoreMenu()"></button>
-            <button id="adminBtn" class="hidden" data-ic="shield" data-label="后台管理" onclick="openAdmin();closeMoreMenu()"></button>
+            <button data-ic="sparkles" data-label="AI Skills" onclick="openSkills();closeMoreMenu()"></button>
             <button data-ic="settings" data-label="模型与联网" onclick="openSettings();closeMoreMenu()"></button>
+            </details>
+            <details><summary>账户</summary>
+            <button id="adminBtn" class="hidden" data-ic="shield" data-label="后台管理" onclick="openAdmin();closeMoreMenu()"></button>
             <button data-ic="logout" data-label="退出" onclick="doLogout();closeMoreMenu()"></button>
+            </details>
           </div>
         </div>
       </header>
 
-      <div class="micbar editorbar">
+      <div id="saveNotice" role="alert" class="editor-notice hidden">
+        <span id="saveWarning"></span>
+        <button onclick="saveNow()">重试保存</button><button onclick="copyManuscript()">复制稿件</button>
+      </div>
+      <div id="editNotice" role="status" class="editor-notice hidden">
+        <span id="editMessage"></span><button id="editAction"></button>
+        <button onclick="$('editNotice').classList.add('hidden')" aria-label="关闭改稿提示">关闭</button>
+      </div>
+      <div class="micbar editorbar" inert>
         <span class="tool-group edit-tools">
           <button class="ic" data-ic="undo" onclick="undo()" title="撤销最近一段"></button>
           <button class="ic" data-ic="search" onclick="toggleFind()" title="查找替换（Ctrl/⌘+F / Ctrl+H）"></button>
@@ -147,12 +162,9 @@
         <span id="selectionTools" class="tool-group selection-tools hidden">
           <span class="tool-hint">选区</span>
           <button class="ic" data-ic="bot" data-label="问 AI" onclick="quoteSelectionToAgent()" title="把选中文字交给右侧 AI 助手"></button>
-          <button class="ic" data-ic="eye" onclick="runWritingScan(true)" title="检查选中文字" aria-label="检查选中文字"></button>
+          <button class="ic" data-ic="eye" data-label="检查" onclick="runWritingScan(true)" title="检查选中文字" aria-label="检查选中文字"></button>
           <button class="ic" data-ic="shrink" data-label="缩写" onclick="processSelection('缩写')" title="把选中的段落缩到约一半"></button>
-          <select id="rwStyle" class="ic" title="改写风格">
-            <option>更生动</option><option>更精炼</option><option>文艺风</option><option>口语化</option><option>悬疑感</option>
-          </select>
-          <button class="ic" data-ic="pen" data-label="改写" onclick="processSelection('改写', $('rwStyle').value)" title="把选中的段落换成上面的风格"></button>
+          <button class="ic" data-ic="pen" data-label="改写" onclick="$('rewriteOverlay').classList.remove('hidden')" title="选择改写风格"></button>
         </span>
         <span id="wcMini" class="wc-mini"></span>
         <span class="tool-group chapter-pager">
@@ -174,44 +186,48 @@
       </div>
 
       <div id="notesBar" class="notesbar hidden">
-        <textarea id="notes" placeholder="本章备注/梗概/设定（会作为 AI 续写、扩写的上下文）"></textarea>
+        <textarea id="notes" disabled placeholder="本章备注/梗概/设定（会作为 AI 续写、扩写的上下文）"></textarea>
       </div>
 
       <div class="editor-surface">
+        <section id="editorStart" class="editor-start" aria-live="polite">
+          <span class="manuscript-seal" aria-hidden="true">稿</span>
+          <h2 id="editorStartTitle">正在打开稿件…</h2>
+          <p id="editorStartHint"></p>
+          <button id="startWriting" class="btn-primary hidden"></button>
+          <button id="startPlanning" class="ic hidden" onclick="currentWorkId ? openCanonWorkspace() : newWork(false)">先做设定</button>
+        </section>
         <div id="draft" class="draft">这里显示你正在说的话…</div>
         <div class="semantic-editor">
           <div id="semanticLayer" class="semantic-layer" aria-hidden="true"><div id="semanticText" class="semantic-text"></div></div>
-          <textarea id="content" class="content" spellcheck="true" lang="zh-CN" placeholder="从这里开始写…"></textarea>
+          <textarea id="content" disabled aria-label="正文" class="content" spellcheck="true" lang="zh-CN" placeholder="从这里开始写…"></textarea>
         </div>
       </div>
     </main>
 
-    <section id="productionWorkspace" class="production-workspace" aria-label="创作生产画布">
+    <section id="productionWorkspace" class="production-workspace" aria-label="创作画布">
       <header class="production-head">
-        <button class="ic" data-ic="chevL" onclick="closeProductionCanvas()" title="返回正文编辑器"></button>
-        <div class="production-brand">
-          <span data-ic="nodes"></span>
-          <div><b>创作生产画布</b><small id="productionSubtitle">全书脉络与章节状态</small></div>
-        </div>
+        <button class="ic canvas-back" data-ic="chevL" data-label="正文" onclick="closeProductionCanvas()" title="返回正文编辑器"></button>
         <div class="production-view-switch" role="group" aria-label="画布视图">
-          <button id="productionCanonBtn" class="active" onclick="setProductionSection('canon')">世界设定</button>
-          <button id="productionPlanBtn" onclick="setProductionSection('plan')">剧情规划</button>
-          <button id="productionStateBtn" onclick="setProductionSection('state')">章节状态</button>
+          <button id="productionCanonBtn" class="active" onclick="setProductionSection('canon')" data-ic="book" data-label="世界设定"></button>
+          <button id="productionPlanBtn" onclick="setProductionSection('plan')" data-ic="nodes" data-label="剧情规划"></button>
+          <button id="productionStateBtn" onclick="setProductionSection('state')" data-ic="check" data-label="章节状态"></button>
         </div>
-        <select id="productionPlanLocate" class="hidden" onchange="locateStoryPlanChapter(this.value)" aria-label="定位规划章节"></select>
-        <select id="productionChapterSelect" class="hidden" onchange="changeProductionChapter(this.value)" aria-label="选择画布章节"></select>
-        <span id="productionSaveStatus" class="production-save-status"></span>
+        <div class="canvas-context">
+          <select id="productionPlanLocate" class="hidden" onchange="locateStoryPlanChapter(this.value)" aria-label="定位规划章节"></select>
+          <select id="productionChapterSelect" class="hidden" onchange="changeProductionChapter(this.value)" aria-label="选择画布章节"></select>
+          <button id="writingGuideFlow" class="hidden" aria-expanded="false" aria-controls="canvasProgress" onclick="toggleCanvasProgress()">创作进度</button>
+        </div>
+        <span id="productionSaveStatus" class="production-save-status" role="status"></span>
         <div class="production-head-actions">
-          <button class="production-edit-body" data-ic="pen" data-label="编辑正文" onclick="closeProductionCanvas()" title="编辑正文"></button>
           <button id="productionResourcesToggle" class="production-resource-toggle" data-ic="panel" data-label="展开目录" onclick="toggleProductionResources()" title="设定资源库" aria-controls="productionResources" aria-expanded="true" aria-label="收起资源目录"></button>
           <button class="ic" data-ic="download" onclick="downloadCreativePackage()" title="导出创作素材包"></button>
-          <button id="productionAnalyzeBtn" data-ic="sparkles" data-label="分析本章" onclick="analyzeProductionChapter()"></button>
+          <button id="productionAnalyzeBtn" data-ic="sparkles" data-label="AI 分析本章" title="AI 分析本章" onclick="analyzeProductionChapter()"></button>
           <button class="ic" data-ic="bot" onclick="openProductionAI()" title="打开 AI 助手"></button>
           <button class="ic" data-ic="settings" onclick="toggleProductionSettings()" title="画布设置"></button>
-          <button class="ic" data-ic="x" onclick="closeProductionCanvas()" title="关闭画布"></button>
         </div>
       </header>
-      <div id="writingGuideFlow" class="writing-guide-flow hidden" aria-label="创作进度"></div>
+      <div id="canvasProgress" class="writing-guide-flow hidden" aria-label="创作进度"></div>
       <div id="productionSettingsBar" class="production-settings-bar hidden">
         <label><input id="productionEvidenceEnabled" type="checkbox" onchange="saveProductionSettings()"> 保存 AI 分析证据</label>
         <label><input id="productionAutoAnalyze" type="checkbox" onchange="saveProductionSettings()"> 离开未分析章节时提醒</label>
@@ -241,9 +257,6 @@
               <button class="ic" data-ic="x" onclick="toggleProductionResources(false)" title="收起规划结构"></button>
             </span>
           </div>
-          <div class="story-plan-tree-actions">
-            <button onclick="openOutlineSandbox()" data-ic="nodes" data-label="剧情推演"></button>
-          </div>
           <label class="production-resource-search"><span data-ic="search"></span><input id="storyPlanSearch" placeholder="搜索标题、目标或正文计划" oninput="renderStoryPlan()"></label>
           <div id="storyPlanTree" class="story-plan-tree"></div>
         </aside>
@@ -262,16 +275,9 @@
             <button onclick="fitProductionCanvas()" title="适应章节画布">适应</button>
           </div>
           <div id="storyPlanWorkspace" class="story-plan-workspace hidden">
-            <div id="storyPlanHealth" class="story-plan-health"></div>
             <div class="story-plan-toolbar">
-              <div class="story-plan-filters" role="tablist">
-                <button class="active" data-plan-filter="all" onclick="setStoryPlanFilter('all')">全部</button>
-                <button data-plan-filter="book" onclick="setStoryPlanFilter('book')">总纲</button>
-                <button data-plan-filter="volume" onclick="setStoryPlanFilter('volume')">卷 / 阶段</button>
-                <button data-plan-filter="chapter" onclick="setStoryPlanFilter('chapter')">章节</button>
-                <button data-plan-filter="thread" onclick="setStoryPlanFilter('thread')">支线 / 伏笔</button>
-                <button data-plan-filter="pending" onclick="setStoryPlanFilter('pending')">待处理</button>
-              </div>
+              <select id="storyPlanFilterSelect" aria-label="筛选剧情规划" onchange="setStoryPlanFilter(this.value)"></select>
+              <span id="storyPlanHealth" class="plan-health-summary"></span>
               <span>
                 <span class="story-plan-view-switch" role="group" aria-label="规划视图"><button id="storyPlanRouteBtn" class="active" onclick="setStoryPlanView('route')">路线</button><button id="storyPlanCardBtn" onclick="setStoryPlanView('cards')">卡片</button></span>
                 <button id="storyPlanArchiveBtn" onclick="toggleStoryPlanArchive()" data-ic="archive" data-label="废案"></button>
@@ -328,6 +334,10 @@
       </button>
       <div id="writingGuideCard" class="writing-guide-card hidden" aria-live="polite"></div>
       <div id="agentMsgs" class="chat-msgs"></div>
+      <div id="modelHelp" class="composer-help hidden">未设置模型密钥
+        <button onclick="openSettings()">配置模型</button><button onclick="runWritingScan()">本地文字检查</button>
+      </div>
+      <div id="historyHint" role="status" class="composer-help hidden"></div>
       <div id="agentSelection" class="agent-selection hidden">
         <div class="agent-selection-head">
           <span data-ic="bot" data-label="本轮引用"></span>
@@ -340,7 +350,7 @@
       <div id="voiceTrace" class="voice-trace hidden" aria-live="polite"></div>
       <div class="chat-input-row">
         <textarea id="agentInput" rows="2" placeholder="说说你想写什么或修改哪里…（Enter 发送，Shift+Enter 换行）"
-                  onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAgent()}"></textarea>
+                  onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendAgent()}"></textarea>
         <button class="ic" id="agentDocumentBtn" data-ic="paperclip" onclick="chooseAgentDocuments()" title="添加 TXT、Markdown、Word 或 PDF 作为本轮资料"></button>
         <button class="ic" id="agentMicBtn" data-ic="mic" onclick="toggleAgentMic()" title="语音输入"></button>
         <div id="agentConversationModes" class="agent-conversation-modes" role="group" aria-label="本次对话的历史模式">
@@ -441,7 +451,7 @@
           </div>
           <div id="storyMemoryMeta" class="story-meta"></div>
           <div class="memory-search-row">
-            <input id="storyMemorySearch" placeholder="检索人物、物品或事件" onkeydown="if(event.key==='Enter'){event.preventDefault();searchStoryMemories()}">
+            <input id="storyMemorySearch" placeholder="检索人物、物品或事件" onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter'){event.preventDefault();searchStoryMemories()}">
             <button class="ic" data-ic="search" onclick="searchStoryMemories()" title="检索故事记忆"></button>
           </div>
           <div id="storyMemoryWarning" class="memory-warning hidden"></div>
@@ -625,6 +635,22 @@
   </div>
 
   <!-- AI 改稿先预览，作者确认后才写入正文 -->
+  <div id="rewriteOverlay" class="overlay hidden">
+    <div class="overlay-card editor-dialog">
+      <div class="overlay-head"><b>改写选段</b><button class="ic" data-ic="x" title="关闭" onclick="$('rewriteOverlay').classList.add('hidden')"></button></div>
+      <label for="rwStyle">改写风格</label>
+          <select id="rwStyle" aria-label="改写风格" title="改写风格">
+            <option>更生动</option><option>更精炼</option><option>文艺风</option><option>口语化</option><option>悬疑感</option>
+          </select>
+      <button class="btn-primary" onclick="$('rewriteOverlay').classList.add('hidden');processSelection('改写', $('rwStyle').value)">生成改写预览</button>
+    </div>
+  </div>
+  <div id="copyOverlay" class="overlay hidden">
+    <div class="overlay-card editor-dialog">
+      <div class="overlay-head"><b>请手动复制稿件</b><button class="ic" data-ic="x" title="关闭" onclick="$('copyOverlay').classList.add('hidden')"></button></div>
+      <textarea id="manualCopy" aria-label="标题、正文与备注" rows="10" readonly></textarea>
+    </div>
+  </div>
   <div id="editReviewBackdrop" class="edit-review-backdrop hidden" onclick="closeEditReview()"></div>
   <aside id="editReviewDrawer" class="edit-review-drawer hidden" aria-label="AI 改稿预览">
     <div class="edit-review-head">
@@ -637,7 +663,7 @@
       <section><div class="edit-review-label">建议</div><pre id="editReviewNew"></pre></section>
     </div>
     <div class="edit-review-actions">
-      <button class="ic" data-ic="x" onclick="closeEditReview()" title="放弃这次改稿"></button>
+      <button class="ic" data-ic="x" data-label="保留原文" onclick="closeEditReview()" title="放弃这次改稿"></button>
       <button id="editReviewApplyBtn" onclick="applyEditReview()">接受改稿</button>
     </div>
   </aside>
@@ -1042,7 +1068,7 @@
       <div class="overlay-head"><span id="skillResourceTitle">技能资料</span><button class="ic" data-ic="x" onclick="closeSkillResources()" title="关闭技能资料"></button></div>
       <div class="skill-resource-toolbar">
         <select id="skillResourcePath" aria-label="选择参考资料" onchange="loadSkillResourcePage(0)"></select>
-        <div class="skill-resource-search"><input id="skillResourceQuery" type="search" placeholder="搜索当前资料" aria-label="搜索当前资料" onkeydown="if(event.key==='Enter')loadSkillResourcePage(0,true)"><button class="ic" data-ic="search" onclick="loadSkillResourcePage(0,true)" title="查找资料内容"></button></div>
+        <div class="skill-resource-search"><input id="skillResourceQuery" type="search" placeholder="搜索当前资料" aria-label="搜索当前资料" onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter')loadSkillResourcePage(0,true)"><button class="ic" data-ic="search" onclick="loadSkillResourcePage(0,true)" title="查找资料内容"></button></div>
       </div>
       <pre id="skillResourceText" class="skill-resource-text"></pre>
       <div class="skill-resource-footer"><span id="skillResourcePosition"></span><button id="skillResourcePrev" class="ic" data-ic="chevL" onclick="loadSkillResourcePage(Math.max(0,skillResourceOffset-6000))" title="上一段"></button><button id="skillResourceNext" class="ic" data-ic="chevR" onclick="loadSkillResourcePage(skillResourceNextOffset)" title="下一段"></button></div>
@@ -1239,7 +1265,7 @@
       <div class="overlay-head"><span id="askTitle"></span><button class="ic" data-ic="x" onclick="closeAsk(false)" title="关闭"></button></div>
       <div class="set-form">
         <p id="askMsg" class="set-hint"></p>
-        <input id="askInput" class="ask-input hidden" onkeydown="if(event.key==='Enter'){event.preventDefault();closeAsk(true)}">
+        <input id="askInput" class="ask-input hidden" onkeydown="if(!event.isComposing&&event.keyCode!==229&&event.key==='Enter'){event.preventDefault();closeAsk(true)}">
         <div class="set-actions">
           <button id="askOk" class="btn-primary" onclick="closeAsk(true)">确定</button>
           <button class="ic" onclick="closeAsk(false)">取消</button>
@@ -1248,8 +1274,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=studio-20261130-1"></script>
-  <script src="resource-images.js?v=studio-20261130-1"></script>
-  <script src="workspace-tools.js?v=studio-20261130-1"></script>
+  <script src="app.js?v=studio-20261214-1"></script>
+  <script src="resource-images.js?v=studio-20261214-1"></script>
+  <script src="workspace-tools.js?v=studio-20261214-1"></script>
 </body>
 </html>

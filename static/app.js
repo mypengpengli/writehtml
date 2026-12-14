@@ -336,7 +336,12 @@ async function responseError(res) {
 }
 
 const tail = (s, n) => (!s ? "" : s.length > n ? s.slice(-n) : s);
-const charCount = (s) => (s || "").replace(/\s/g, "").length;
+// Count Unicode code points with the same whitespace set as Python str.split plus BOM.
+function charCount(text = "") {
+  let count = 0;
+  for (const char of text || "") if (!/[\s\u001c-\u001f\u0085]/.test(char)) count++;
+  return count;
+}
 const esc = (s) => (s || "").replace(/[&<>"]/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function safeHttpUrl(value) {
@@ -357,6 +362,13 @@ function appendText(t) {
 /* ---------- 登录 / 注册 ---------- */
 
 function showLogin() {
+  if (dirty) stashEditorDraft();
+  rememberReadingPosition();
+  currentWorkId = currentChapterId = null;
+  works = []; chapters = [];
+  beginEditorLoad();
+  renderTree();
+  $("adminBtn").classList.add("hidden");
   if (!$("inspirationWorkspace")?.classList.contains("hidden")) closeInspirationLibrary();
   $("app")?.classList.remove("production-open");
   $("app").classList.add("hidden");
@@ -410,7 +422,8 @@ async function init() {
     agentConversationSummary = ""; agentSessionScopeKey = "";
   }
   currentUsername = me.username || "";
-  $("meName").textContent = me.username ? `${me.username} · 目录` : "目录";
+  $("meName").textContent = me.username || "作品目录";
+  $("meName").title = me.username || "作品目录";
   if (me.is_admin) $("adminBtn").classList.remove("hidden");
   await loadWorks();
   await loadModelSelectors();
@@ -418,17 +431,25 @@ async function init() {
 }
 
 async function loadWorks() {
-  works = await api("/api/works", { method: "GET" });
+  if (dirty && !await flushEditorSave()) return;
+  const request = beginEditorLoad();
+  let list;
+  try { list = await api("/api/works", { method: "GET" }); }
+  catch { if (request === editorRequest) editorState("error"); return; }
+  if (request !== editorRequest) return;
+  works = list;
   if (!works.some(work => work.id === currentWorkId)) {
-    currentWorkId = works.length ? works[0].id : null;
+    const last = readPosition().workId;
+    currentWorkId = works.find(w => w.id === last)?.id || works[0]?.id || null;
+    currentChapterId = null;
   }
-  currentChapterId = null;
   await loadChapters();
 }
 
 function renderTree() {
   const tree = $("workTree");
-  if (!works.length) { tree.innerHTML = `<button class="empty-cta" onclick="newWork()">${svg("plus")} 新建第一篇作品</button>`; return; }
+  $("sidebar").classList.toggle("no-works", !works.length);
+  if (!works.length) { tree.replaceChildren(); return; }
   tree.innerHTML = works.map(w => {
     const open = w.id === currentWorkId;
     const items = open ? filteredChapters().map(c => `
@@ -456,7 +477,7 @@ function renderTree() {
           <button class="ic" onclick="event.stopPropagation();openWorkNotes(${w.id})" title="创作总则">${svg("book")}</button>
           <button class="c-del" onclick="event.stopPropagation();delWork(${w.id})" title="删除">${svg("x")}</button>
         </div>
-        ${open ? `<div class="chaps">${items || '<div class="empty">没有匹配的章节</div>'}</div>
+        ${open ? `<div class="chaps">${items || `<div class="empty">${chapters.length ? "没有匹配的章节" : "还没有章节"}</div>`}</div>
                  <button class="add-chap" onclick="newChapter(${w.id})">${svg("plus")}<span class="ic-label">新章</span></button>` : ""}
       </div>`;
   }).join("");
@@ -483,48 +504,133 @@ function syncWorkspaceNavigation() {
   document.querySelectorAll('[data-workspace]').forEach(button => button.classList.toggle('active', button.dataset.workspace === workspace));
 }
 async function openCanonWorkspace() {
-  if (!$('app').classList.contains('production-open')) await openProductionCanvas();
+  if (!await openProductionCanvas()) return;
+  if (productionSection === "canon") return;
   await setProductionSection('canon');
 }
 
+// 列表与正文共用请求序号。即便 A → B → A，第一次 A 的返回也不能接管编辑器。
+let editorRequest = 0, loadedEditor = null;
+function editorReady() {
+  return loadedEditor?.request === editorRequest && loadedEditor.user === currentUsername
+    && loadedEditor.workId === currentWorkId && loadedEditor.chapterId === currentChapterId;
+}
+function sameManuscript(request, version) {
+  return editorReady() && request === editorRequest && version === editorEditVersion;
+}
+function positionKey(workId = "") {
+  return `writehtml:resume:${currentUsername}:${workId}`;
+}
+function readPosition(workId) {
+  try { return JSON.parse(localStorage.getItem(positionKey(workId))) || {}; }
+  catch { return {}; }
+}
+function rememberReadingPosition() {
+  if (!editorReady()) return;
+  const el = $("content");
+  try {
+    localStorage.setItem(positionKey(), JSON.stringify({workId: currentWorkId}));
+    localStorage.setItem(positionKey(currentWorkId), JSON.stringify({
+      chapterId: currentChapterId, revision: editorContentRevision,
+      start: el.selectionStart, end: el.selectionEnd, scroll: el.scrollTop,
+    }));
+  } catch { /* 位置记录不可用不影响正文保存 */ }
+}
+function editorState(state) {
+  const ready = state === "ready";
+  for (const id of ["content", "notes", "chapTitle"]) $(id).disabled = !ready;
+  document.querySelector(".editorbar").inert = !ready;
+  $("editorStart").classList.toggle("hidden", ready);
+  if (ready) return;
+  const [title, hint, action] = {
+    loading: ["正在打开稿件…", chapters.find(c => c.id === currentChapterId)?.title || "", ""],
+    error: ["稿件未能打开", "检查连接后重试，也可以从目录打开其他章节。", "重新加载"],
+    empty: ["从第一章开始", "作品已创建，给第一章起个名字就能动笔。", "写第一章"],
+    welcome: ["写下第一句话", "为作品取个名字，第一章会自动建好。", "创建作品并开始写"],
+  }[state];
+  $("editorStartTitle").textContent = title;
+  $("editorStartHint").textContent = hint;
+  $("startWriting").textContent = action;
+  $("startWriting").classList.toggle("hidden", !action);
+  $("startPlanning").classList.toggle("hidden", !["welcome","empty"].includes(state));
+  $("startWriting").onclick = () => state === "error" ? loadWorks() : currentWorkId ? newChapter() : newWork(true);
+}
+function beginEditorLoad() {
+  rememberReadingPosition();
+  loadedEditor = null;
+  clearTimeout(saveTimer);
+  dirty = false;
+  resetEditorReplaceHistory();
+  for (const id of ["content", "notes", "chapTitle"]) $(id).value = "";
+  $("semanticText").replaceChildren();
+  $("selectionTools").classList.add("hidden");
+  $("saveNotice").classList.add("hidden");
+  $("editNotice").classList.add("hidden");
+  updateSaveStat("");
+  editorState("loading");
+  return ++editorRequest;
+}
 async function selectWork(wid) {
-  if (!await flushEditorSave()) return;
+  if (dirty && !await flushEditorSave()) return;
+  rememberReadingPosition();
   currentWorkId = wid;
   currentChapterId = null;
+  chapters = [];
+  $("chapterSearch").value = "";
+  $("chapterPendingOnly").checked = false;
+  clearAgentSelection();
+  renderTree();
   entitiesCache = []; entitiesCacheWorkId = null; entitiesCacheChapterId = null;
   renderSemanticEditor();
   await loadChapters();
 }
 
 async function loadChapters() {
+  if (dirty && !await flushEditorSave()) return;
+  const request = beginEditorLoad();
   chaptersLoadedWorkId = null;
   if (!currentWorkId) {
     chapters = []; renderTree(); updateWC();
+    editorState("welcome");
     await Promise.all([loadAgentSkills(), loadAgentSessions()]);
     return;
   }
   const loadingWorkId = currentWorkId;
-  const loaded = await api(`/api/works/${loadingWorkId}/chapters`, { method: "GET" });
-  if (currentWorkId !== loadingWorkId) return;
+  let loaded;
+  try { loaded = await api(`/api/works/${loadingWorkId}/chapters`, { method: "GET" }); }
+  catch {
+    if (request === editorRequest) editorState("error");
+    return;
+  }
+  if (request !== editorRequest || currentWorkId !== loadingWorkId) return;
   chapters = loaded;
   chaptersLoadedWorkId = loadingWorkId;
   if (!chapters.find(c => c.id === currentChapterId)) {
-    currentChapterId = chapters.length ? chapters[chapters.length - 1].id : null;
+    const last = readPosition(loadingWorkId).chapterId;
+    currentChapterId = chapters.find(c => c.id === last)?.id || chapters.at(-1)?.id || null;
   }
-  if (currentChapterId) await Promise.all([loadChapter(), loadAgentSessions()]);
+  renderTree();
+  if (currentChapterId) await Promise.all([loadChapter(request), loadAgentSessions()]);
   else {
-    $("content").value = ""; $("chapTitle").value = ""; $("notes").value = "";
+    editorState("empty");
     await Promise.all([loadAgentSessions(), loadWikiEntities()]);
   }
+  if (request !== editorRequest) return;
   renderTree(); updateWC(); syncEditorBar();
   await loadAgentSkills();
   await loadWritingGuide();
 }
 
 async function selectChapter(cid) {
-  if (cid === currentChapterId) return;
-  if (!await flushEditorSave()) return;
+  if (!cid || !currentWorkId) return;
+  if (cid === currentChapterId && editorReady()) {
+    if (window.innerWidth <= 700) $("app").classList.remove("side-open");
+    return;
+  }
+  if (dirty && !await flushEditorSave()) return;
+  rememberReadingPosition();
   currentChapterId = cid;
+  renderTree();
   plotStateChapterId = cid;
   storyMemoryChapterId = cid;
   storyMemorySearchResults = null;
@@ -538,10 +644,18 @@ async function selectChapter(cid) {
   if (window.innerWidth <= 700) $("app").classList.remove("side-open");
 }
 
-async function loadChapter() {
+async function loadChapter(request) {
   if (!currentChapterId) return;
-  resetEditorReplaceHistory();
-  const c = await api(`/api/chapters/${currentChapterId}`, { method: "GET" });
+  if (dirty && !await flushEditorSave()) return;
+  request ??= beginEditorLoad();
+  const chapterId = currentChapterId, workId = currentWorkId, user = currentUsername;
+  let c;
+  try { c = await api(`/api/chapters/${chapterId}`, { method: "GET" }); }
+  catch { if (request === editorRequest) editorState("error"); return; }
+  if (request !== editorRequest || chapterId !== currentChapterId || workId !== currentWorkId || user !== currentUsername) return;
+  if (c.id !== chapterId || c.work_id !== workId) { editorState("error"); return; }
+  loadedEditor = {request, chapterId, workId, user};
+  editorState("ready");
   $("chapTitle").value = c.title || "";
   $("content").value = c.content || "";
   $("notes").value = c.notes || "";
@@ -549,6 +663,17 @@ async function loadChapter() {
   editorEditVersion = 0;
   dirty = false;
   const restored = restoreEditorDraft(c);
+  const last = readPosition(workId);
+  const el = $("content");
+  if (last.chapterId === chapterId && last.revision === editorContentRevision) {
+    el.setSelectionRange(last.start, last.end);
+    el.scrollTop = last.scroll;
+  } else {
+    el.setSelectionRange(0, 0);
+    el.scrollTop = 0;
+  }
+  updateSelectionTools();
+  rememberReadingPosition();
   renderSemanticEditor();
   updateSaveStat(restored ? "已恢复本机草稿" : "");
   updateWC();
@@ -556,7 +681,8 @@ async function loadChapter() {
   const cur = chapters.find(x => x.id === currentChapterId);
   if (cur) cur.chars = charCount(c.content || "");
   try { await loadWikiEntities(); }
-  catch (e) { entitiesCache = []; entitiesCacheWorkId = null; entitiesCacheChapterId = null; renderSemanticEditor(); }
+  catch (e) { if (request === editorRequest) { entitiesCache = []; entitiesCacheWorkId = null; entitiesCacheChapterId = null; renderSemanticEditor(); } }
+  if (request !== editorRequest) return;
   if (!$("wikiOverlay").classList.contains("hidden")) await refreshCharacterCards();
   if (!$("characterStateOverlay").classList.contains("hidden") && characterStateChapterId === currentChapterId) {
     await loadCharacterState();
@@ -564,22 +690,47 @@ async function loadChapter() {
   if ($("app").classList.contains("story-open")) await refreshStoryDrawer();
 }
 
-async function newWork() {
-  const title = await askCard({ title: "新建作品", input: "作品名", def: "新作品", okText: "新建" });
+async function newWork(startWriting = true) {
+  const title = await askCard({ title: "新建作品", input: "作品名", def: "新作品", okText: startWriting ? "创建并写第一章" : "创建并做设定" });
   if (!title) return;
   if (!await flushEditorSave()) return;
-  const r = await api("/api/works", { body: { title } });
+  const request = beginEditorLoad();
+  let r;
+  try {
+    r = await api("/api/works", { body: { title } });
+    if (request !== editorRequest) return;
+    if (startWriting) await api(`/api/works/${r.id}/chapters`, { body: { title: "第一章" } });
+  } catch (e) {
+    if (request !== editorRequest) return;
+    showToast(r ? "作品已创建，请在目录中检查第一章" : e.message, "err");
+    if (!r) { await loadWorks(); return; }
+  }
+  if (request !== editorRequest) return;
   currentWorkId = r.id; currentChapterId = null;
   await loadWorks();
+  if (currentWorkId !== r.id) return;
+  if (startWriting) focusNewChapter();
+  else await openCanonWorkspace();
 }
 
-async function newChapter(wid) {
+function focusNewChapter() {
+  if (window.innerWidth <= 700) $("app").classList.remove("side-open");
+  $("content").focus();
+}
+async function newChapter(wid = currentWorkId) {
+  if (!wid) return newWork();
   const title = await askCard({ title: "新建章节", input: "章节名", def: "新章节", okText: "新建" });
   if (!title) return;
   if (!await flushEditorSave()) return;
-  const r = await api(`/api/works/${wid}/chapters`, { body: { title } });
+  const request = editorRequest;
+  let r;
+  try { r = await api(`/api/works/${wid}/chapters`, { body: { title } }); }
+  catch (e) { showToast(e.message, "err"); return; }
+  if (request !== editorRequest || !await flushEditorSave()) return;
+  rememberReadingPosition();
   currentWorkId = wid; currentChapterId = r.id;
   await loadChapters();
+  if (currentChapterId === r.id) focusNewChapter();
 }
 
 async function delChapter(cid) {
@@ -663,8 +814,9 @@ function editorSnapshot() {
 }
 function stashEditorDraft(snapshot = editorSnapshot()) {
   const key = editorDraftKey(snapshot.chapter_id, snapshot.work_id);
-  if (!key) return;
-  try { localStorage.setItem(key, JSON.stringify(snapshot)); } catch (e) {}
+  if (!key || !editorReady()) return false;
+  try { localStorage.setItem(key, JSON.stringify(snapshot)); return true; }
+  catch { return false; }
 }
 function clearEditorDraft(chapterId = currentChapterId, workId = currentWorkId) {
   const key = editorDraftKey(chapterId, workId);
@@ -691,10 +843,14 @@ function restoreEditorDraft(serverChapter) {
   return true;
 }
 function markEditorDirty() {
+  if (!editorReady()) return;
   editorEditVersion += 1;
   dirty = true;
-  stashEditorDraft();
-  updateSaveStat("已本机暂存");
+  if (stashEditorDraft()) {
+    updateSaveStat("本机暂存");
+    if (!$("saveNotice").classList.contains("hidden")) $("saveWarning").textContent = "已在本机暂存，等待同步。";
+  }
+  else warnUnsaved("本机暂存失败，正在等待同步。请勿关闭页面。");
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 1500);
 }
@@ -721,7 +877,7 @@ function resolveEditorConflict(action) {
 }
 async function handleEditorConflict(snapshot, server) {
   updateSaveStat("存在多端冲突");
-  stashEditorDraft(snapshot);
+  stashEditorDraft();
   const action = await waitForEditorConflict(snapshot, server || {});
   if (action === "server") {
     resetEditorReplaceHistory();
@@ -732,7 +888,10 @@ async function handleEditorConflict(snapshot, server) {
     editorEditVersion += 1;
     dirty = false;
     clearEditorDraft(snapshot.chapter_id, snapshot.work_id);
-    renderSemanticEditor(); updateWC(); updateSaveStat("已采用服务器版本");
+    $("saveNotice").classList.add("hidden");
+    const current = chapters.find(c => c.id === currentChapterId);
+    if (current) Object.assign(current, {title: server.title, chars: charCount(server.content), content_revision: editorContentRevision});
+    renderTree(); renderSemanticEditor(); updateWC(); updateSaveStat("已采用服务器版本");
     return true;
   }
   if (action === "branch") {
@@ -754,7 +913,7 @@ async function handleEditorConflict(snapshot, server) {
     return "retry";
   }
   dirty = true;
-  updateSaveStat("冲突未处理，草稿仍在本机");
+  warnUnsaved(stashEditorDraft() ? "冲突未处理，已在本机暂存。" : "冲突未处理，本机暂存失败，请复制稿件。");
   return false;
 }
 
@@ -762,6 +921,8 @@ async function runEditorSaveLoop() {
   clearTimeout(saveTimer);
   saveTimer = null;
   while (currentChapterId && dirty) {
+    if (!editorReady()) return false;
+    const request = editorRequest;
     const snapshot = editorSnapshot();
     const saveVersion = editorEditVersion;
     updateSaveStat("保存中…");
@@ -771,10 +932,11 @@ async function runEditorSaveLoop() {
         body: { title: snapshot.title, content: snapshot.content, notes: snapshot.notes,
           expected_revision: snapshot.base_revision },
       });
-      if (currentChapterId !== snapshot.chapter_id) return false;
+      if (!editorReady() || request !== editorRequest) return false;
       editorContentRevision = Math.max(1, +(saved.analysis?.content_revision || editorContentRevision || 1));
       const cur = chapters.find(x => x.id === snapshot.chapter_id);
       if (cur) {
+        cur.title = snapshot.title;
         cur.chars = charCount(snapshot.content);
         cur.content_revision = editorContentRevision;
         cur.analysis_status = saved.analysis?.status;
@@ -784,22 +946,24 @@ async function runEditorSaveLoop() {
         dirty = false;
         clearEditorDraft(snapshot.chapter_id, snapshot.work_id);
         updateSaveStat("已保存");
+        $("saveNotice").classList.add("hidden");
       } else {
         dirty = true;
         stashEditorDraft();
         updateSaveStat("有新内容，继续保存…");
       }
       renderTree();
+      syncEditorBar();
       scheduleWritingGuideRefresh();
     } catch (e) {
+      if (!editorReady() || request !== editorRequest) return false;
       if (e.status === 409 && e.detail?.code === "chapter_revision_conflict") {
-        const handled = await handleEditorConflict(snapshot, e.detail.server || {});
+        const handled = await handleEditorConflict(editorSnapshot(), e.detail.server || {});
         if (handled === "retry") continue;
         return handled;
       }
       dirty = true;
-      stashEditorDraft();
-      updateSaveStat("保存失败，草稿在本机");
+      warnUnsaved(stashEditorDraft() ? "同步失败，已在本机暂存。" : "同步和暂存都失败了。请复制稿件，勿关闭页面。");
       return false;
     }
   }
@@ -814,14 +978,30 @@ async function saveNow() {
   finally { editorSavePromise = null; }
 }
 async function flushEditorSave() {
+  if (currentChapterId && !editorReady()) return false;
   clearTimeout(saveTimer);
   saveTimer = null;
   const saved = await saveNow();
-  if (!saved) showToast("正文尚未同步，已停止切换；本机草稿仍然保留", "err");
+  if (!saved) showToast("保存未完成，已停止操作", "err");
   return !!saved;
 }
 function saveTitle() { markEditorDirty(); saveNow(); }
-function updateSaveStat(s) { $("saveStat").textContent = s; }
+function updateSaveStat(s) { $("saveStat").textContent = s; $("saveStat").title = s; }
+function warnUnsaved(message) {
+  updateSaveStat("未同步");
+  $("saveWarning").textContent = message;
+  $("saveNotice").classList.remove("hidden");
+}
+async function copyManuscript() {
+  const {title, content, notes} = editorSnapshot();
+  const text = [title, content, notes].filter(Boolean).join("\n\n");
+  try { await navigator.clipboard.writeText(text); showToast("稿件已复制", "ok"); }
+  catch {
+    $("manualCopy").value = text;
+    $("copyOverlay").classList.remove("hidden");
+    $("manualCopy").select();
+  }
+}
 function updateWC({recordProgress = true} = {}) {
   const live = charCount($("content").value);
   let total = chapters.reduce((s, c) => s + (c.chars || 0), 0);
@@ -831,7 +1011,10 @@ function updateWC({recordProgress = true} = {}) {
   const progress = daily == null ? '' : ` · 本机今日净增 +${daily}`;
   $("wc").textContent = `本章 ${live} 字 · 全文 ${total} 字${progress}`;
   const mini = $("wcMini");
-  if (mini) { mini.textContent = `本章 ${live} 字${progress}`; mini.title = `全文 ${total} 字；本机今日净增按本浏览器今日首次读取的章节字数计算，含 AI 改稿，不跨设备统计`; }
+  if (mini) {
+    mini.innerHTML = `${live} 字<span>${progress}</span>`;
+    mini.title = `全文 ${total} 字${progress}。净增按本浏览器今日首次读取的章节字数计算，含 AI 改稿`;
+  }
 }
 // 顶栏宽度 ≤900px 时（与 workspace.css 里隐藏 .wc 的容器查询同一阈值）给 #app 打标记，让编辑工具条里的迷你字数显示出来
 new ResizeObserver(([entry]) => $("app").classList.toggle("topbar-narrow", entry.contentRect.width <= 900))
@@ -874,7 +1057,7 @@ function syncEditorBar() {
     let label = "", tone = "";
     if (alerts) { label = `提醒 ${alerts}`; tone = "danger"; }
     else if (pending) { label = `待确认 ${pending}`; tone = "warn"; }
-    else if (needsReview) { label = "需同步状态"; tone = "warn"; }
+    else if (needsReview) { label = "资料待更新"; tone = "warn"; }
     attBtn.classList.toggle("hidden", !label);
     attBtn.classList.toggle("tone-danger", tone === "danger");
     attBtn.textContent = label;
@@ -894,6 +1077,7 @@ async function openChapterAttention() {
     return;
   }
   if (!await openProductionCanvas()) return;
+  productionChapterId = currentChapterId;
   await setProductionSection("state");
 }
 
@@ -1043,7 +1227,6 @@ function quoteSelectionToAgent() {
   const input = $("agentInput");
   input.placeholder = "告诉 AI 要怎么处理这段选区，比如：把这段改得更紧张";
   input.focus();
-  showToast("已把选区交给 AI，本轮发送会带上这段文字", "ok");
 }
 
 function clearAgentSelection() {
@@ -1155,6 +1338,9 @@ async function notifyStoryUpdates(result) {
 }
 
 function openEditReview(proposal) {
+  if (!editorReady() || proposal.chapter_id !== currentChapterId || proposal.base_content !== $("content").value) return;
+  if (!proposal.result?.trim()) { showToast("模型没有返回文字，已保留原文", "err"); return; }
+  $("editNotice").classList.add("hidden");
   pendingEditReview = proposal;
   const replacing = proposal.operation === "replace";
   $("editReviewMeta").textContent = `${proposal.mode || "AI 改稿"} · ${replacing ? "替换选区" : "追加到章末"}`;
@@ -1169,47 +1355,79 @@ function openEditReview(proposal) {
 }
 
 function closeEditReview() {
+  if ($("editReviewApplyBtn").disabled) return;
   $("editReviewBackdrop").classList.add("hidden");
   $("editReviewDrawer").classList.add("hidden");
   pendingEditReview = null;
+  $("content").focus({preventScroll: true});
+}
+
+function editNotice(message, label, action) {
+  $("editMessage").textContent = message;
+  $("editAction").textContent = label;
+  $("editAction").classList.toggle("hidden", !action);
+  $("editAction").onclick = action;
+  $("editNotice").classList.remove("hidden");
 }
 
 async function applyEditReview() {
   const proposal = pendingEditReview;
-  if (!proposal || proposal.chapter_id !== currentChapterId) { closeEditReview(); return; }
+  const ta = $("content"), request = editorRequest, version = editorEditVersion;
+  if (!proposal || !editorReady() || proposal.chapter_id !== currentChapterId || dirty || proposal.base_content !== ta.value) {
+    closeEditReview(); showToast("稿件有变化，请重新生成预览", "err"); return;
+  }
   const button = $("editReviewApplyBtn");
+  if (button.disabled) return;
+  button.disabled = true;
   busy(button, true, "应用中");
   try {
     const result = await api(`/api/chapters/${proposal.chapter_id}/edit-proposals/apply`, {
-      body: proposal,
+      // Textarea offsets are UTF-16. Python slices by Unicode code point.
+      body: proposal.operation === "append" ? proposal : {
+        ...proposal,
+        start: Array.from(proposal.base_content.slice(0, proposal.start)).length,
+        end: Array.from(proposal.base_content.slice(0, proposal.end)).length,
+      },
     });
-    $("content").value = result.content || "";
-    if (result.title != null) $("chapTitle").value = result.title;
+    if (!sameManuscript(request, version) || proposal !== pendingEditReview) return;
+    const top = ta.scrollTop;
+    applyEditorReplace(ta, result.content);
+    const end = proposal.operation === "append" ? ta.value.length : proposal.start + proposal.result.length;
+    ta.setSelectionRange(end, end);
+    ta.scrollTop = top;
+    editorContentRevision = result.content_revision;
+    editorEditVersion++;
     dirty = false;
-    updateSaveStat("");
+    updateSaveStat("已保存");
     updateWC();
     const chapter = chapters.find(item => item.id === currentChapterId);
-    if (chapter) chapter.chars = charCount(result.content || "");
+    if (chapter) Object.assign(chapter, {chars: charCount(result.content), content_revision: editorContentRevision, analysis_status: "needs_review"});
+    renderSemanticEditor();
+    syncEditorBar();
     renderTree();
     updateSelectionTools();
+    button.disabled = false;
     closeEditReview();
+    if (proposal.base_content !== result.content) editNotice("已应用改稿", "撤销改稿", undoReplacement);
     await notifyStoryUpdates(result);
-    flash("已应用 AI 改稿");
   } catch (e) {
     showToast(e.message, "err");
   } finally {
-    if (pendingEditReview) busy(button, false, proposal.operation === "replace" ? "接受替换" : "接受追加");
+    button.disabled = false;
+    busy(button, false, proposal.operation === "replace" ? "接受替换" : "接受追加");
   }
 }
 
 async function processAndAppend(text) {
-  if (!currentChapterId) { showToast("先选择或新建一个章节", "err"); return; }
+  if (!editorReady()) { showToast("先选择或新建一个章节", "err"); return; }
+  const request = editorRequest, version = editorEditVersion;
   const el = $("content");
   setMicStatus("处理中…");
   try {
     // 纯转写仍按原有语音落稿方式直接追加；所有 AI 生成正文先进入预览。
     if (mode === "转写") {
       const r = await api("/api/process", { body: { mode, text, context: tail(el.value, 1500), chapter_id: currentChapterId } });
+      if (!sameManuscript(request, version)) return;
       appendText(r.result);
       onContentInput();
       await notifyStoryUpdates(r);
@@ -1221,31 +1439,47 @@ async function processAndAppend(text) {
       body: { mode, text, context: tail(baseContent, 1500), chapter_id: currentChapterId,
               preview: true, preview_operation: "append" },
     });
+    if (!sameManuscript(request, version)) return;
     openEditReview({ chapter_id: currentChapterId, mode: r.mode || mode, operation: r.operation || "append",
       result: r.result || "", base_content: baseContent, old_text: "", start: null, end: null });
-  } catch (e) { setMicStatus("出错：" + e.message); }
+  } catch (e) { showToast(e.message, "err"); }
   finally { setMicStatus(""); }
 }
 
 // 选区操作：缩写 / 改写风格。结果先进入预览，确认后由后端验证原文仍未变化再替换。
+let previewRequest = 0;
 async function processSelection(m, style) {
   const el = $("content");
-  if (!currentChapterId) { showToast("先选择或新建一个章节", "err"); return; }
+  if (!editorReady()) { showToast("先选择或新建一个章节", "err"); return; }
   const s = el.selectionStart, e = el.selectionEnd;
   if (s == null || s === e) { showToast("先在正文里选中一段文字再操作", "err"); return; }
   const selected = el.value.slice(s, e);
-  setMicStatus("处理中…");
+  const request = editorRequest, version = editorEditVersion, preview = ++previewRequest;
+  editNotice("正在生成预览，原文保持不变…", "", null);
   try {
-    if (!await flushEditorSave()) return;
+    if (!await flushEditorSave() || !sameManuscript(request, version)) {
+      if (preview === previewRequest) $("editNotice").classList.add("hidden");
+      return;
+    }
     const baseContent = el.value;
     const r = await api("/api/process", {
       body: { mode: m, text: selected, context: tail(baseContent, 1500), chapter_id: currentChapterId, style,
               preview: true, preview_operation: "replace" },
     });
-    openEditReview({ chapter_id: currentChapterId, mode: r.mode || m, operation: r.operation || "replace",
+    if (preview !== previewRequest || request !== editorRequest) return;
+    $("editNotice").classList.add("hidden");
+    if (!sameManuscript(request, version)) { showToast("正文有变化，请重新选择段落", "err"); return; }
+    el.setSelectionRange(s, e);
+    openEditReview({ chapter_id: currentChapterId, mode: r.mode || m, operation: "replace",
       result: r.result || "", base_content: baseContent, old_text: selected, start: s, end: e });
-  } catch (e) { setMicStatus("出错：" + e.message); }
-  finally { setMicStatus(""); }
+  } catch (error) {
+    if (preview !== previewRequest || !sameManuscript(request, version)) return;
+    editNotice("未修改原文。" + error.message, "重试", () => {
+      if (!sameManuscript(request, version)) return;
+      el.setSelectionRange(s, e);
+      processSelection(m, style);
+    });
+  }
 }
 
 async function generate() {
@@ -1257,10 +1491,13 @@ async function generate() {
 }
 
 async function undo() {
-  if (!currentChapterId) return;
+  if (!editorReady() || undoReplacement()) return;
+  const request = editorRequest, version = editorEditVersion;
   if (!await flushEditorSave()) return;
   const c = await api(`/api/chapters/${currentChapterId}/undo`, { method: "POST" });
+  if (!sameManuscript(request, version)) return;
   resetEditorReplaceHistory();
+  editorContentRevision = c.content_revision;
   $("content").value = c.content || "";
   onContentInput();
   flash("已撤销最近一段");
@@ -1301,6 +1538,7 @@ const replaceUndoStack = [];
 let editorReplaceGeneration = 0;
 function resetEditorReplaceHistory() {
   replaceUndoStack.length = 0;
+  $("editNotice").classList.add("hidden");
   editorReplaceGeneration += 1;
 }
 function editorReplaceScope() {
@@ -1314,12 +1552,18 @@ function applyEditorReplace(ta, next) {
 }
 $("content").addEventListener("keydown", e => {
   if (e.isComposing || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "z") return;
-  const ta = e.currentTarget, top = replaceUndoStack.at(-1);
-  if (!top || top.scope !== editorReplaceScope() || ta.value !== top.after) return;
-  e.preventDefault(); replaceUndoStack.pop();
-  ta.value = top.before; ta.setSelectionRange(top.caret, top.caret); ta.scrollTop = top.top;
-  onContentInput(); flash("已撤销替换");
+  if (undoReplacement()) e.preventDefault();
 });
+function undoReplacement() {
+  const ta = $("content"), top = replaceUndoStack.at(-1);
+  if (!editorReady() || !top || top.scope !== editorReplaceScope() || ta.value !== top.after) return false;
+  replaceUndoStack.pop();
+  $("editNotice").classList.add("hidden");
+  ta.value = top.before; ta.setSelectionRange(top.caret, top.caret); ta.scrollTop = top.top;
+  ta.focus({preventScroll:true});
+  onContentInput(); flash("已撤销替换");
+  return true;
+}
 // 普通输入使用浏览器的撤销历史，不能随后重新启用过期的替换快照。
 $("content").addEventListener("input", resetEditorReplaceHistory);
 function doReplace() {
@@ -1345,13 +1589,16 @@ function replaceAll() {
 function toggleNotes() { $("notesBar").classList.toggle("hidden"); syncEditorBar(); if (!$("notesBar").classList.contains("hidden")) $("notes").focus(); }
 
 async function splitChapter() {
-  if (!currentChapterId) { showToast("先选择章节", "err"); return; }
+  if (!editorReady()) { showToast("先选择章节", "err"); return; }
+  const request = editorRequest, version = editorEditVersion;
   const ta = $("content");
   const at = ta.selectionStart;
   if (at <= 0) { showToast("把光标放在要拆分的位置（拆分点之后的内容会进新章节）", "err"); return; }
   const title = await askCard({ title: "拆分为新章节", msg: "拆分点之后的内容会进入新章节。", input: "新章节标题", def: "新章节", okText: "拆分" });
   if (!title) return;
-  await api(`/api/chapters/${currentChapterId}/split`, { body: { at, title } });
+  if (!await flushEditorSave() || !sameManuscript(request, version)) return;
+  await api(`/api/chapters/${currentChapterId}/split`, { body: { at: Array.from(ta.value.slice(0, at)).length, title } });
+  if (request !== editorRequest) return;
   await loadChapters();
   flash("已拆分");
 }
@@ -1472,10 +1719,11 @@ function closeDiff() {
 async function applyPendingRestore() {
   if (pendingRevisionRestore) {
     const rid = pendingRevisionRestore;
-    const c = await api(`/api/chapters/${currentChapterId}/revisions/${rid}/restore`, { method: "POST" });
-    resetEditorReplaceHistory();
-    $("content").value = c.content || ""; $("chapTitle").value = c.title || "";
-    dirty = false; updateSaveStat(""); updateWC();
+    const request = editorRequest, version = editorEditVersion;
+    if (!await flushEditorSave() || !sameManuscript(request, version)) return;
+    await api(`/api/chapters/${currentChapterId}/revisions/${rid}/restore`, { method: "POST" });
+    if (!sameManuscript(request, version)) return;
+    await loadChapters();
     closeDiff(); closeRevisions();
     flash("已恢复章节版本");
     return;
@@ -1508,6 +1756,10 @@ async function recoverFromRevision(rid) {
 async function exportChap(fmt) {
   if (!fmt) return;
   try {
+    const request = editorRequest, version = editorEditVersion;
+    if (!editorReady()) { showToast("请先打开章节", "err"); return; }
+    if (!await flushEditorSave()) return;
+    if (!sameManuscript(request, version)) throw new Error("稿件有变化，请重新导出");
     let url, name;
     if (fmt.startsWith("work-")) {
       const f = fmt.slice(5);
@@ -1523,6 +1775,7 @@ async function exportChap(fmt) {
     const res = await fetch(url, { headers: { Authorization: "Bearer " + token } });
     if (!res.ok) throw new Error("导出失败");
     const blob = await res.blob();
+    if (!sameManuscript(request, version)) throw new Error("稿件有变化，请重新导出");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = name;
@@ -1567,6 +1820,7 @@ function toggleTavilyKeyVisibility() {
   if (button) button.title = revealed ? "隐藏输入内容" : "显示输入内容";
 }
 function renderModelSelectors(settings = {}) {
+  if ("has_key" in settings) $("modelHelp").classList.toggle("hidden", !!settings.has_key);
   if (settings.model_runtime_options && typeof settings.model_runtime_options === "object") {
     modelRuntimeOptions = settings.model_runtime_options;
   }
@@ -3100,6 +3354,9 @@ function agentScopeLabel() {
 }
 function setAgentConversationMode(mode) {
   agentConversationMode = ["standard", "ignore_history", "temporary"].includes(mode) ? mode : "standard";
+  $("historyHint").classList.toggle("hidden", agentConversationMode === "standard");
+  $("historyHint").textContent = agentConversationMode === "temporary"
+    ? "本轮不读取旧聊天，也不保存问答。" : "本轮不读取旧聊天，问答仍保存在当前会话。";
   document.querySelectorAll("#agentConversationModes button").forEach(button => {
     button.classList.toggle("active", button.dataset.mode === agentConversationMode);
   });
@@ -3282,10 +3539,13 @@ async function copyAgentMessage(index) {
 }
 function insertAgentMessage(index) {
   const content = agentMsgs[index]?.content || "";
-  if (!currentChapterId || !content) { showToast("先打开一个正文章节", "err"); return; }
+  if (!editorReady() || !content) { showToast("先打开一个正文章节", "err"); return; }
   const editor = $("content"), start = editor.selectionStart, end = editor.selectionEnd;
   const prefix = start > 0 && editor.value[start - 1] !== "\n" ? "\n" : "";
-  editor.setRangeText(prefix + content, start, end, "end");
+  const top = editor.scrollTop, caret = start + prefix.length + content.length;
+  applyEditorReplace(editor, editor.value.slice(0, start) + prefix + content + editor.value.slice(end));
+  editor.setSelectionRange(caret, caret);
+  editor.scrollTop = top;
   onContentInput(); editor.focus(); showToast("已插入正文，可继续编辑或撤销", "ok");
 }
 function retryAgentMessage(index) {
@@ -3420,13 +3680,19 @@ function scheduleWritingGuideRefresh() {
   writingGuideTimer = setTimeout(() => { writingGuideTimer = null; loadWritingGuide(); }, 450);
 }
 
+function toggleCanvasProgress(open = $("canvasProgress").classList.contains("hidden")) {
+  $("canvasProgress").classList.toggle("hidden", !open);
+  $("writingGuideFlow").setAttribute("aria-expanded", String(open));
+}
+
 function renderWritingGuide() {
   const host = $("writingGuideCard");
-  const flow = $("writingGuideFlow");
+  const flow = $("canvasProgress");
   if (!host || !flow) return;
   host.classList.toggle("hidden", !writingGuide);
-  flow.classList.toggle("hidden", !writingGuide);
-  if (!writingGuide) return;
+  $("writingGuideFlow").classList.toggle("hidden", !writingGuide);
+  if (!writingGuide) { toggleCanvasProgress(false); return; }
+  $("writingGuideFlow").title = writingGuide.stage_label || "展开创作进度";
   const compact = !!agentMsgs.length || agentBusy || window.innerWidth <= 700;
   host.classList.toggle("compact", compact);
   const actionButton = (action, slot, primary = false) => action ? `<button class="${primary ? "guide-primary" : ""}" onclick="executeWritingGuideAction('${slot}')">${esc(action.label)}</button>` : "";
@@ -4694,7 +4960,10 @@ async function deleteCharacterImageAsset(imageId) {
 function entityChapterQuery() { return currentChapterId ? `?chapter_id=${currentChapterId}` : ""; }
 async function loadWikiEntities() {
   if (!currentWorkId) { entitiesCache = []; entitiesCacheWorkId = null; entitiesCacheChapterId = null; renderSemanticEditor(); return; }
-  entitiesCache = await api(`/api/works/${currentWorkId}/entities${entityChapterQuery()}`, { method: "GET" });
+  const request = editorRequest;
+  const entities = await api(`/api/works/${currentWorkId}/entities${entityChapterQuery()}`, { method: "GET" });
+  if (request !== editorRequest) return;
+  entitiesCache = entities;
   entitiesCacheWorkId = currentWorkId;
   entitiesCacheChapterId = currentChapterId || null;
   renderSemanticEditor();
@@ -5851,10 +6120,10 @@ function syncProductionHeader() {
   $("productionCanonBtn")?.classList.toggle("active", productionSection === "canon");
   $("productionPlanBtn")?.classList.toggle("active", productionSection === "plan");
   $("productionStateBtn")?.classList.toggle("active", productionSection === "state");
-  const chapter = chapters.find(item => item.id === productionChapterId);
-  $("productionSubtitle").textContent = productionSection === "canon" ? "人物与世界事实"
-    : productionSection === "plan" ? "已选择的未来与候选推演"
-    : (chapter ? `第${chapter.ord}章《${chapter.title || "未命名"}》` : "请选择章节");
+  $("productionWorkspace").dataset.section = productionSection;
+  for (const id of ["productionCanonBtn", "productionPlanBtn", "productionStateBtn"]) {
+    $(id).setAttribute("aria-pressed", String($(id).classList.contains("active")));
+  }
   $("productionChapterSelect")?.classList.toggle("hidden", productionSection !== "state");
   $("productionAnalyzeBtn")?.classList.toggle("hidden", productionSection !== "state");
   $("productionAnalyzeBtn").disabled = productionSection !== "state" || !productionChapterId;
@@ -5895,6 +6164,7 @@ async function openProductionCanvas() {
   }
   adjustProductionInspectorLayout();
   document.querySelectorAll('[data-workspace]').forEach(button => button.classList.toggle('active', button.dataset.workspace === 'canvas'));
+  return true;
 }
 
 async function maybePromptProductionAnalysis() {
@@ -5924,7 +6194,7 @@ async function closeProductionCanvas() {
   if (editorCanvasReturn?.chapterId === currentChapterId) {
     $('content').setSelectionRange(editorCanvasReturn.start, editorCanvasReturn.end);
     $('content').scrollTop = editorCanvasReturn.scroll;
-    syncSemanticEditor();
+    syncSemanticEditor(); updateSelectionTools();
   }
   syncWorkspaceLayout();
   document.querySelectorAll('[data-workspace]').forEach(button => button.classList.toggle('active', button.dataset.workspace === 'editor'));
@@ -5956,6 +6226,7 @@ async function setProductionSection(section, opening = false) {
   if (!await closeProductionInspector()) return;
   if (opening || productionSection !== section) resetProductionResourceVisibility();
   productionSection = section;
+  toggleCanvasProgress(false);
   localStorage.setItem("productionSection", section);
   const planMode = section === "plan";
   $("productionResources")?.classList.toggle("hidden", planMode);
@@ -5985,11 +6256,13 @@ async function changeProductionChapter(value) {
   await maybePromptProductionAnalysis();
   await flushProductionLayoutSave();
   if (!await closeProductionInspector()) return;
-  productionChapterId = next;
   if (currentChapterId !== next) await selectChapter(next);
+  if (currentChapterId !== next || !editorReady() || productionSection !== "state") {
+    syncProductionHeader(); return;
+  }
+  productionChapterId = next;
   productionSection = "state";
   productionMode = "chapter";
-  productionSection = "state";
   localStorage.setItem("productionSection", "state");
   syncProductionHeader();
   await loadProductionChapter();
@@ -6024,30 +6297,36 @@ async function loadProductionResources(chapterId = productionChapterId) {
 
 async function loadProductionOverview() {
   if (!currentWorkId) return;
+  const workId = currentWorkId;
   setProductionLoading(true);
   try {
     const [overview] = await Promise.all([
       api(`/api/works/${currentWorkId}/production`, { method: "GET" }),
       loadProductionResources(null),
     ]);
+    if (workId !== currentWorkId || productionSection !== "canon") return;
     productionOverviewData = overview;
     syncProductionSettings(overview.settings || {});
     renderProductionOverview();
     $("productionOverview").classList.remove("hidden");
     $("productionCanvasViewport").classList.add("hidden");
   } catch (e) {
-    $("productionOverview").innerHTML = `<div class="production-empty">${svg("alert")}<b>画布读取失败</b><span>${esc(e.message)}</span></div>`;
+    if (workId !== currentWorkId || productionSection !== "canon") return;
+    $("productionOverview").classList.remove("hidden");
+    $("productionOverview").innerHTML = `<div class="production-empty">${svg("alert")}<b>画布读取失败</b><span>${esc(e.message)}</span><button onclick="loadProductionOverview()">重试</button></div>`;
   } finally { setProductionLoading(false); applyIcons(); }
 }
 
 async function loadProductionChapter() {
   if (!productionChapterId) return;
+  const chapterId = productionChapterId;
   setProductionLoading(true);
   try {
     const [chapterData, plans] = await Promise.all([
       api(`/api/chapters/${productionChapterId}/production`, { method: "GET" }),
       api(`/api/chapters/${productionChapterId}/story-plans`, { method: "GET" }),
     ]);
+    if (chapterId !== productionChapterId || productionSection !== "state") return;
     productionChapterData = chapterData;
     productionChapterPlans = plans || [];
     const layoutDraftKey = `productionLayoutDraft:${currentUsername || "user"}:${currentWorkId}:${productionChapterId}`;
@@ -6066,17 +6345,51 @@ async function loadProductionChapter() {
     $("productionOverview").classList.add("hidden");
     $("productionCanvasViewport").classList.remove("hidden");
   } catch (e) {
-    $("productionCanvas").innerHTML = `<div class="production-empty">${svg("alert")}<b>章节画布读取失败</b><span>${esc(e.message)}</span></div>`;
+    if (chapterId !== productionChapterId || productionSection !== "state") return;
+    $("chapterPlanSummary").replaceChildren();
+    $("productionCanvasViewport").classList.remove("hidden", "show-graph");
+    $("productionCanvas").style.zoom = 1;
+    $("productionCanvas").innerHTML = `<div class="production-empty">${svg("alert")}<b>章节画布读取失败</b><span>${esc(e.message)}</span><button onclick="loadProductionChapter()">重试</button></div>`;
   } finally { setProductionLoading(false); applyIcons(); }
+}
+
+function usesChapterGraph() {
+  return window.innerWidth > 700 && $("productionCanvasViewport").classList.contains("show-graph");
+}
+function displayChapterState(graph, remember = true) {
+  const viewport = $("productionCanvasViewport");
+  viewport.classList.toggle("show-graph", graph && window.innerWidth > 700);
+  viewport.dataset.graph = graph ? "1" : "0";
+  $("productionCanvas").style.zoom = usesChapterGraph() ? productionZoom : 1;
+  if ($("chapterGraphSwitch")) $("chapterGraphSwitch").textContent = graph ? "切换清单" : "切换连线图";
+  if (remember) {
+    try { localStorage.setItem(positionKey(currentWorkId) + ":graph", graph ? "1" : "0"); } catch {}
+    viewport.scrollTo(0, 0);
+  }
+  if (usesChapterGraph()) requestAnimationFrame(() => {
+    if (remember) fitProductionCanvas();
+    updateProductionLinks();
+  });
 }
 
 function renderChapterPlanSummary() {
   const host = $("chapterPlanSummary");
   if (!host) return;
   const plans = productionChapterPlans || [];
-  host.innerHTML = `<div class="chapter-plan-summary-head"><b>本章计划</b><small>${plans.length ? `${plans.length} 条规划` : "暂无规划"}</small><button onclick="setProductionSection('plan')">查看规划</button>${(productionChapterData?.chapter?.content || "").trim() ? `<button onclick="runWritingQualityReview('chapter',productionChapterId)">正文体检</button>` : ""}</div>
+  host.innerHTML = `<div class="chapter-plan-summary-head">
+    <button class="chapter-plan-toggle" aria-controls="chapterPlanDetails" aria-expanded="false"
+      onclick="this.setAttribute('aria-expanded',String(!$('chapterPlanDetails').classList.toggle('hidden')))"><b>本章计划</b> ${plans.length || ""}</button>
+    <button id="chapterGraphSwitch" onclick="displayChapterState(!usesChapterGraph())">切换连线图</button>
+    ${(productionChapterData?.chapter?.content || "").trim() ? `<button onclick="runWritingQualityReview('chapter',productionChapterId)">正文体检</button>` : ""}
+    <button class="mobile-analysis" onclick="analyzeProductionChapter()">AI 分析本章</button>
+    </div>
+    <div id="chapterPlanDetails" class="hidden">
+    <button onclick="setProductionSection('plan')">查看规划</button>
     ${plans.length ? `<div class="chapter-plan-summary-list">${plans.map(plan => `<div><b>${esc(plan.title)}</b><span>${esc(plan.goal || plan.expected_outcome || plan.summary || "未填写目标")}</span><small>${esc(storyPlanRealizationLabel(plan, productionChapterId))}</small><button onclick="reviewChapterPlan(${plan.id})">核对</button></div>`).join("")}</div>`
-      : `<div class="guide-empty-actions"><button onclick="runWritingGuideIntent('complete_chapter_plan',productionChapterId)">AI 补本章计划</button><button onclick="runWritingGuideIntent('simulate_next',productionChapterId)">推演后续</button><button onclick="jumpWritingGuideStage('editor')">直接写</button></div>`}`;
+      : `<div class="guide-empty-actions"><button onclick="runWritingGuideIntent('complete_chapter_plan',productionChapterId)">AI 补本章计划</button><button onclick="runWritingGuideIntent('simulate_next',productionChapterId)">推演后续</button><button onclick="jumpWritingGuideStage('editor')">直接写</button></div>`}</div>`;
+  let graph = false;
+  try { graph = localStorage.getItem(positionKey(currentWorkId) + ":graph") === "1"; } catch {}
+  displayChapterState(graph, false);
 }
 
 async function reviewChapterPlan(planId) {
@@ -6120,7 +6433,7 @@ function renderProductionOverview() {
   const query = ($('productionResourceSearch')?.value || '').trim().toLowerCase();
   const allItems = productionResourceItems();
   const items = allItems.filter(item => !query || `${item.name} ${item.resource_summary}`.toLowerCase().includes(query));
-  const categories = ["character", "rule", "location", "skill", "item", "organization"];
+  const categories = Object.keys(productionCategoryLabels);
   const shownCategories = productionResourceCategory === 'all' ? categories : [productionResourceCategory];
   const cardThumb = item => {
     if (item.resource_type === "character") {
@@ -6131,15 +6444,26 @@ function renderProductionOverview() {
     return cover ? `<span class="overview-thumb"><img data-resource-image="${cover.id}" alt=""></span>` : "";
   };
   $("productionOverview").innerHTML = `
-    <div class="production-overview-head"><h2>世界设定</h2><button onclick="openWorkNotes(${currentWorkId})" data-ic="book" data-label="创作总则"></button></div>
+    <div class="production-overview-head">
+      <h2><span class="manuscript-seal" aria-hidden="true">卷</span>${esc(works.find(work => work.id === currentWorkId)?.title || "世界设定")}</h2>
+      <div class="world-actions">
+        <select class="world-category" aria-label="筛选设定" onchange="setProductionResourceCategory(this.value)">
+          <option value="all">全部设定</option>
+          ${categories.map(key => `<option value="${key}" ${key === productionResourceCategory ? 'selected' : ''}>${productionCategoryLabels[key]}</option>`).join("")}
+        </select>
+        <button onclick="openWorkNotes(${currentWorkId})" data-ic="book" data-label="创作总则"></button>
+        <select class="world-new" aria-label="新建设定" onchange="if(this.value){newProductionResource(this.value);this.value=''}">
+          <option value="">＋ 新建设定</option>
+          ${categories.map(key => `<option value="${key}">${productionCategoryLabels[key]}</option>`).join("")}
+        </select>
+      </div>
+    </div>
     ${allItems.length ? items.length ? '' : '<div class="production-empty compact">没有匹配的设定</div>' : `<div class="production-empty guide-empty"><b>还没有基础设定</b><span>先确定主角和少量关键规则即可，不必一次设计完整世界。</span><div class="guide-empty-actions"><button class="btn-primary" onclick="runWritingGuideIntent('build_story_foundation')">AI 帮我搭基础</button><button onclick="newProductionCharacter()">新建人物</button><button onclick="setProductionSection('plan')">先规划剧情</button></div></div>`}
-    <div class="production-stat-strip">${categories.map(category => `<button class="${productionResourceCategory === category ? 'active' : ''}" onclick="setProductionResourceCategory('${category}');$('productionResourceSearch')?.focus()"><b>${allItems.filter(item => item.category === category).length}</b><small>${productionCategoryLabels[category]}</small></button>`).join("")}</div>
     <div class="production-world-groups">${shownCategories.map(category => {
       const group = items.filter(item => item.category === category);
       if (!group.length && productionResourceCategory === 'all') return '';
       return `<section><h3>${productionCategoryLabels[category]} <small>${group.length}</small><button class="ic" onclick="newProductionResource('${category}')" title="新建${productionCategoryLabels[category]}">${svg('plus')}</button></h3><div>${group.slice(0, 12).map(item => `<button class="overview-resource-card" onclick="${item.resource_type === "character" ? `inspectProductionCharacter(${item.id})` : `inspectProductionCard(${item.id})`}">${cardThumb(item)}<span class="overview-card-copy"><b>${esc(item.name)}</b><small>${esc(item.resource_summary)}</small></span></button>`).join("") || '<span class="production-empty compact">没有匹配的设定</span>'}</div>${group.length > 12 ? `<button onclick="setProductionResourceCategory('${category}');toggleProductionResources(true)">查看全部 ${group.length} 项</button>` : ''}</section>`;
-    }).join("")}</div>
-    <div class="production-empty-categories">${shownCategories.filter(category => !allItems.some(item => item.category === category)).map(category => `<button onclick="newProductionResource('${category}')">${svg('plus')} 新建${productionCategoryLabels[category]}</button>`).join('')}</div>`;
+    }).join("")}</div>`;
   applyIcons();
   hydrateEntityImages($("productionOverview"));
   if (typeof hydrateResourceImages === "function") hydrateResourceImages($("productionOverview"));
@@ -6289,7 +6613,7 @@ function renderProductionResources() {
         <div class="production-resource-tree-children ${open ? '' : 'hidden'}" role="group">${group.map(item => {
           const active = productionSelected?.type === item.resource_type && productionSelected?.item?.id === item.id;
           return productionResourceImageTree(item,active,query);
-        }).join('') || `<div class="production-resource-tree-empty">暂无${label}</div>`}</div>
+        }).join('')}</div>
       </div>`;
     }).join('') + (query && !items.length ? `<div class="production-empty">${svg('search')}<span>没有匹配的资源</span></div>` : '');
   const treeItems = [...host.querySelectorAll('[role="treeitem"]')].filter(item => !item.closest('.production-resource-tree-children.hidden'));
@@ -6379,13 +6703,13 @@ function toggleStoryPlanCollapsed(id) {
   renderStoryPlan();
 }
 
-function storyPlanMatchesFilter(item) {
-  if (storyPlanFilter === "all") return true;
-  if (storyPlanFilter === "volume") return ["volume", "arc"].includes(item.node_type);
-  if (storyPlanFilter === "thread") return ["subplot", "foreshadow"].includes(item.node_type);
-  if (storyPlanFilter === "deviated") return (item.realizations || []).some(row => row.source_current && row.status === "deviated");
-  if (storyPlanFilter === 'pending') return ['pending','partial','deviated'].includes(storyPlanRealizationAt(item, storyPlanLocateChapterId)?.status || 'pending');
-  return item.node_type === storyPlanFilter;
+function storyPlanMatchesFilter(item, filter = storyPlanFilter) {
+  if (filter === "all") return true;
+  if (filter === "volume") return ["volume", "arc"].includes(item.node_type);
+  if (filter === "thread") return ["subplot", "foreshadow"].includes(item.node_type);
+  if (filter === "deviated") return (item.realizations || []).some(row => row.source_current && row.status === "deviated");
+  if (filter === 'pending') return ['pending','partial','deviated'].includes(storyPlanRealizationAt(item, storyPlanLocateChapterId)?.status || 'pending');
+  return item.node_type === filter;
 }
 
 function storyPlanRouteRows(parentId = null, depth = 0, visited = new Set(), matches = null) {
@@ -6393,13 +6717,15 @@ function storyPlanRouteRows(parentId = null, depth = 0, visited = new Set(), mat
     if (visited.has(item.id)) return "";
     const nextVisited = new Set(visited); nextVisited.add(item.id);
     const children = storyPlanChildren(item.id);
-    const expanded = !!matches || storyPlanFilter === 'pending' || !storyPlanCollapsed.has(item.id);
+    const expanded = !!matches || storyPlanFilter !== "all" || !storyPlanCollapsed.has(item.id);
     const visible = storyPlanMatchesFilter(item) && (!matches || matches.has(item.id));
     const childHtml = expanded ? storyPlanRouteRows(item.id, depth + 1, nextVisited, matches) : "";
-    const row = visible ? `<div class="story-plan-route-row ${item.chapter_id === storyPlanLocateChapterId ? "current" : ""}" style="--plan-depth:${Math.min(depth, 6)}">
+    const current = productionSelected?.type === "story_plan" ? item.id === productionSelected.item.id
+      : item.chapter_id && item.chapter_id === (storyPlanLocateChapterId || productionChapterId);
+    const row = visible ? `<div class="story-plan-route-row ${current ? "current" : ""}" style="--plan-depth:${Math.min(depth, 6)}">
       ${children.length ? `<button class="ic story-plan-route-toggle" onclick="toggleStoryPlanCollapsed(${item.id})" title="${expanded ? "收起" : "展开"}">${expanded ? "⌄" : "›"}</button>` : '<span class="story-plan-route-toggle"></span>'}
       <button class="story-plan-route-main" onclick="inspectStoryPlan(${item.id})"><small>${esc(storyPlanTypeLabels[item.node_type] || item.node_type)}</small><b>${esc(item.title)}</b><span>${esc(item.summary || item.goal || "")}</span></button>
-      <span class="story-plan-route-status">${esc(storyPlanStatusLabels[item.status] || item.status)} · ${esc(storyPlanRealizationLabel(item))}</span>
+      <span class="story-plan-route-status">${esc(storyPlanStatusLabels[item.status] || item.status)}${item.chapter_id || item.realizations?.length ? " · " + esc(storyPlanRealizationLabel(item)) : ""}</span>
       <button class="ic" onclick="moveStoryPlan(${item.id},'up')" title="上移同级规划">${svg("chevU")}</button><button class="ic" onclick="moveStoryPlan(${item.id},'down')" title="下移同级规划">${svg("chevD")}</button>
     </div>` : "";
     return row + childHtml;
@@ -6412,8 +6738,6 @@ function renderStoryPlan() {
   const visibleNodes = storyPlanNodes.filter(item => storyPlanShowArchive ? item.status === "abandoned" : item.status !== "abandoned");
   $("storyPlanCount").textContent = `${visibleNodes.length} 项`;
   $("storyPlanTree").innerHTML = storyPlanTreeRows(null, 0, new Set(), matches) || `<div class="production-empty compact"><span>${matches ? "没有匹配的计划" : storyPlanShowArchive ? "暂无废案" : "尚无正式规划"}</span></div>`;
-  document.querySelectorAll("[data-plan-filter]").forEach(button =>
-    button.classList.toggle("active", button.dataset.planFilter === storyPlanFilter));
   $("storyPlanRouteBtn")?.classList.toggle("active", storyPlanView === "route");
   $("storyPlanCardBtn")?.classList.toggle("active", storyPlanView === "cards");
   $("storyPlanArchiveBtn")?.classList.toggle("active", storyPlanShowArchive);
@@ -6423,7 +6747,19 @@ function renderStoryPlan() {
   const covered = new Set(visibleNodes.filter(item => item.chapter_id).map(item => item.chapter_id));
   const deviations = visibleNodes.filter(item => (item.realizations || []).some(row => row.source_current && row.status === "deviated")).length;
   $("storyPlanHealth").classList.toggle("hidden", storyPlanShowArchive);
-  if (!storyPlanShowArchive) $("storyPlanHealth").innerHTML = `<button onclick="setStoryPlanFilter('volume')">${visibleNodes.filter(item => item.node_type === "volume" || item.node_type === "arc").length} 卷 / 阶段</button><button onclick="setStoryPlanFilter('chapter')">${covered.size} / ${chapters.length} 章已有计划</button><button onclick="setStoryPlanFilter('thread')">${visibleNodes.filter(item => ["subplot", "foreshadow"].includes(item.node_type)).length} 支线 / 伏笔</button><button onclick="setStoryPlanFilter('deviated')">${deviations} 项有效偏离</button>`;
+  const filters = [
+    ["all", "全部规划"], ["book", "总纲"], ["volume", "卷 / 阶段"], ["chapter", "章节"],
+    ["thread", "支线 / 伏笔"], ["pending", "待处理"], ["deviated", "已偏离"],
+  ];
+  $("storyPlanFilterSelect").innerHTML = filters.map(([key, label]) =>
+    `<option value="${key}" ${storyPlanFilter === key ? "selected" : ""}>${label} (${visibleNodes.filter(item => storyPlanMatchesFilter(item, key)).length})</option>`).join("");
+  $("storyPlanHealth").textContent = `${covered.size}/${chapters.length} 章已有计划`;
+  if (deviations) {
+    const review = document.createElement("button");
+    review.textContent = `${deviations} 项偏离`;
+    review.onclick = () => setStoryPlanFilter("deviated");
+    $("storyPlanHealth").append(review);
+  }
   const currentChapter = storyPlanLocateChapterId || productionChapterId;
   const cardHtml = item => {
     const body = item.context_summary || item.summary || item.goal || item.detail || "尚未填写内容";
@@ -6518,9 +6854,12 @@ function storyPlanForm(item) {
     <label>标题<input id="storyPlanTitle" maxlength="240" value="${esc(item.title || "")}" placeholder="例如：第一卷 · 失踪案"></label>
     <label>摘要<textarea id="storyPlanSummary">${esc(item.summary || "")}</textarea></label>
     <label>写作目标<textarea id="storyPlanGoal">${esc(item.goal || "")}</textarea></label>
-    <label>核心冲突<textarea id="storyPlanConflict">${esc(item.conflict || "")}</textarea></label>
-    <label>预期结果<textarea id="storyPlanOutcome">${esc(item.expected_outcome || "")}</textarea></label>
-    <details class="story-plan-detail" ${item.detail ? "open" : ""}><summary>详细计划</summary><textarea id="storyPlanDetail" rows="6">${esc(item.detail || "")}</textarea></details>
+    <details class="story-plan-detail" ${item.conflict || item.expected_outcome || item.detail ? "open" : ""}>
+      <summary>冲突、结果与详细计划</summary>
+      <label>核心冲突<textarea id="storyPlanConflict">${esc(item.conflict || "")}</textarea></label>
+      <label>预期结果<textarea id="storyPlanOutcome">${esc(item.expected_outcome || "")}</textarea></label>
+      <label>详细计划<textarea id="storyPlanDetail" rows="6">${esc(item.detail || "")}</textarea></label>
+    </details>
     <label class="${item.node_type === "chapter" ? "" : "hidden"}">对应章节<select id="storyPlanChapter">${productionChapterSelectOptions(item.chapter_id)}</select></label>
     <label class="story-plan-checkbox"><input id="storyPlanWritingReference" type="checkbox" ${!["planning_only", "never"].includes(item.context_policy) ? "checked" : ""} onchange="toggleStoryPlanWritingReference()">写作时参考</label>
     <details class="story-plan-advanced"><summary>更多设置</summary>
@@ -6538,8 +6877,10 @@ function storyPlanForm(item) {
     ${storyPlanRealizationHtml(item)}
     <div class="production-inspector-actions story-plan-actions">
       <button class="btn-primary" onclick="saveStoryPlanFromInspector()">${item.id ? "保存" : "创建规划"}</button>
-      ${item.id ? `<button onclick="handoffStoryPlanToAI(${item.id})">交给 AI</button><button onclick="runWritingQualityReview('plan',${item.id})">规划体检</button><button onclick="openSandboxFromStoryPlan(${item.id})">从当前规划推演</button>${item.source_sandbox_id ? `<button onclick="viewStoryPlanSourceSandbox(${item.id})">查看来源沙盘</button>` : ""}
+      ${item.id ? `<button onclick="handoffStoryPlanToAI(${item.id})">交给 AI</button><button onclick="runWritingQualityReview('plan',${item.id})">规划体检</button>
       <details class="story-plan-action-menu"><summary aria-label="更多规划操作" title="更多规划操作">${svg("more")}</summary><div class="story-plan-action-list">
+        <button onclick="openSandboxFromStoryPlan(${item.id})">从当前规划推演</button>
+        ${item.source_sandbox_id ? `<button onclick="viewStoryPlanSourceSandbox(${item.id})">查看来源沙盘</button>` : ""}
         ${item.node_type === "chapter" ? `<button onclick="openOrCreatePlanChapter(${item.id})">${item.chapter_id ? "打开正文" : "创建对应章节"}</button>` : ""}
         ${item.status === "abandoned" ? "" : `<button onclick="newStoryPlanNode(${item.id})">新建子计划</button>`}
         ${item.status === "abandoned" ? `<button onclick="restoreStoryPlanBranch(${item.id})">恢复分支</button>` : `<button onclick="setStoryPlanStatus(${item.id},'${item.status === "committed" ? "planned" : "committed"}')">${item.status === "committed" ? "改回规划中" : "确定采用"}</button><button class="danger-link" onclick="abandonStoryPlan(${item.id})">放弃此规划</button>`}
@@ -6770,7 +7111,13 @@ function storyPlanDraftKey(selection = productionSelected) {
 
 function stashStoryPlanDraft() {
   if (productionSelected?.type !== "story_plan" || !$("storyPlanTitle")) return;
-  localStorage.setItem(storyPlanDraftKey(), JSON.stringify({ values: readStoryPlanForm(), saved_at: Date.now() }));
+  try {
+    localStorage.setItem(storyPlanDraftKey(), JSON.stringify({ values: readStoryPlanForm(), saved_at: Date.now() }));
+    return true;
+  } catch {
+    setInspectorSaveStatus("base", "暂存失败，请保存后再离开");
+    return false;
+  }
 }
 
 function restoreStoryPlanDraft() {
@@ -6781,7 +7128,7 @@ function restoreStoryPlanDraft() {
   Object.entries(map).forEach(([key,id]) => { if ($(id) && key in draft.values) $(id).value = draft.values[key] ?? ""; });
   document.querySelectorAll("[data-plan-link]").forEach(input => { input.checked = false; });
   (draft.values.links || []).forEach(link => { const input = document.querySelector(`[data-plan-link="${link.target_type}"][value="${link.target_id}"]`); if (input) input.checked = true; });
-  if (draft.values.detail) $("storyPlanDetail")?.closest("details")?.setAttribute("open", "");
+  if (draft.values.detail || draft.values.conflict || draft.values.expected_outcome) $("storyPlanDetail")?.closest("details")?.setAttribute("open", "");
   updateStoryPlanChapterField();
   syncStoryPlanWritingReference();
   updateStoryPlanSelectedLinks();
@@ -6789,8 +7136,7 @@ function restoreStoryPlanDraft() {
 }
 
 function queueStoryPlanSave() {
-  stashStoryPlanDraft();
-  setInspectorSaveStatus('base', '本机草稿待同步');
+  if (stashStoryPlanDraft()) setInspectorSaveStatus('base', '本机草稿待同步');
   clearTimeout(storyPlanSaveTimer);
   if (!productionSelected?.item?.id) return;
   storyPlanSaveTimer = setTimeout(() => {
@@ -6828,7 +7174,7 @@ async function saveStoryPlanFromInspector(quiet = false) {
       scheduleWritingGuideRefresh();
       return saved;
     } catch (e) {
-      if (productionSelected === selection) setInspectorSaveStatus('base', '同步失败，草稿仍在本机');
+      if (productionSelected === selection && stashStoryPlanDraft()) setInspectorSaveStatus('base', '同步失败，草稿仍在本机');
       if (!quiet) showToast(e.message, "err");
       return null;
     } finally { storyPlanSaving = false; }
@@ -6950,7 +7296,7 @@ function productionDiffRows(data) {
 
 function productionNodeRow({ icon = "book", title, summary, onclick = "", extra = "" }) {
   return `<button class="production-node-row" ${onclick ? `onclick="${onclick}"` : ""}>
-    <span>${svg(icon)}</span><span class="production-node-row-copy"><b>${esc(title || "未命名")}</b><small>${esc(summary || "暂无说明")}</small>${extra}</span>
+    <span>${svg(icon)}</span><span class="production-node-row-copy"><b>${esc(title || "未命名")}</b>${summary ? `<small>${esc(summary)}</small>` : ""}${extra}</span>
   </button>`;
 }
 
@@ -6987,26 +7333,29 @@ function renderProductionCanvas() {
   const proposals = (data.proposals || []).filter(item => item.status === "pending" || item.is_stale);
   const impacts = data.impacts || [];
   const confirmedDiffRows = productionDiffRows(data);
-  const beforeRows = [
-    ...beforeCharacters.map(item => productionNodeRow({
-      icon: "users", title: item.name, summary: productionStateBrief(item.current_state),
-      onclick: `inspectProductionCharacter(${item.id},'before')`,
-    })),
-    ...beforeCards.filter(item => item.current_state).map(item => productionNodeRow({
-      icon: productionCategoryIcons[item.category], title: item.name,
-      summary: productionStateBrief(item.current_state?.state), onclick: `inspectProductionCard(${item.id},'before')`,
-    })),
-  ].join("");
-  const afterRows = [
-    ...afterCharacters.map(item => productionNodeRow({
-      icon: "users", title: item.name, summary: productionStateBrief(item.current_state),
-      onclick: `inspectProductionCharacter(${item.id},'after')`,
-    })),
-    ...afterCards.map(item => productionNodeRow({
-      icon: productionCategoryIcons[item.category], title: item.name,
-      summary: productionStateBrief(item.current_state?.state || item.attributes), onclick: `inspectProductionCard(${item.id},'after')`,
-    })),
-  ].join("");
+  function stateRows(characters, cards, point) {
+    const rows = [], unknown = [];
+    for (const item of characters) {
+      const summary = productionStateBrief(item.current_state);
+      const missing = summary === "暂无状态";
+      (missing ? unknown : rows).push(productionNodeRow({
+        icon: "users", title: item.name, summary: missing ? "" : summary,
+        onclick: `inspectProductionCharacter(${item.id},'${point}')`,
+      }));
+    }
+    for (const item of cards) {
+      const summary = productionStateBrief(item.current_state?.state || item.attributes);
+      const missing = summary === "暂无状态";
+      (missing ? unknown : rows).push(productionNodeRow({
+        icon: productionCategoryIcons[item.category], title: item.name, summary: missing ? "" : summary,
+        onclick: `inspectProductionCard(${item.id},'${point}')`,
+      }));
+    }
+    if (unknown.length) rows.push(`<details class="unrecorded-resources"><summary>尚无状态记录（${unknown.length}）</summary>${unknown.join("")}</details>`);
+    return rows.join("");
+  }
+  const beforeRows = stateRows(beforeCharacters, beforeCards.filter(item => item.current_state), "before");
+  const afterRows = stateRows(afterCharacters, afterCards, "after");
   const sceneRows = (data.scenes || []).map((scene, index) => {
     const tags = [scene.time_label, scene.location_name, scene.goal && `目标：${scene.goal}`].filter(Boolean);
     return `<button class="production-node-row production-scene-row" onclick="inspectProductionScene(${scene.id})">
@@ -7044,9 +7393,9 @@ function renderProductionCanvas() {
     </section>
     <section class="production-node scenes" data-node="scenes" style="${productionNodeStyle("scenes", layout)}">
       <div class="production-node-head"><span class="production-node-title"><span>${svg("nodes")}</span><div><b>本章场景</b><small>${data.scenes?.length || 0} 个场景单元</small></div></span><button class="ic" onclick="event.stopPropagation();newProductionScene()" title="新增场景">${svg("plus")}</button></div>
-      <div class="production-node-body">${sceneRows || `<div class="production-empty">${svg("nodes")}<span>可手动新增，或点“分析本章”自动整理</span></div>`}<button class="production-add-row" onclick="newProductionScene()">${svg("plus")} 新增场景</button></div>
+      <div class="production-node-body">${sceneRows || `<div class="production-empty">${svg("nodes")}<span>暂无场景，可手动新增或用 AI 整理</span></div>`}<button class="production-add-row" onclick="newProductionScene()">${svg("plus")} 新增场景</button></div>
     </section>
-    <section class="production-node changes" data-node="changes" style="${productionNodeStyle("changes", layout)}">
+    <section class="production-node changes${proposals.length || impacts.length ? " needs-attention" : ""}" data-node="changes" style="${productionNodeStyle("changes", layout)}">
       <div class="production-node-head"><span class="production-node-title"><span>${svg("sparkles")}</span><div><b>本章变化</b><small>${productionStateDiffs(data).length} 项已记录 · ${proposals.length} 项待确认</small></div></span></div>
       <div class="production-node-body">${confirmedDiffRows}${impactRows}${proposalRows || (!confirmedDiffRows && !impactRows ? `<div class="production-empty"><span>本章暂无状态变化</span></div>` : "")}</div>
     </section>
@@ -7054,7 +7403,12 @@ function renderProductionCanvas() {
       <div class="production-node-head"><span class="production-node-title"><span>${svg("check")}</span><div><b>章后状态</b><small>截至本章结束</small></div></span></div>
       <div class="production-node-body production-state-grid">${afterRows || `<div class="production-empty"><span>暂无章后状态</span></div>`}</div>
     </section>`;
-  $("productionCanvas").style.zoom = window.innerWidth <= 700 ? 1 : productionZoom;
+  // 保留图上的节点坐标。清单按核对顺序排列，共用同一套编辑和确认动作。
+  const canvas = $("productionCanvas");
+  for (const key of ["changes", "scenes", "before", "after", "rules"]) {
+    canvas.append(canvas.querySelector(`[data-node="${key}"]`));
+  }
+  canvas.style.zoom = usesChapterGraph() ? productionZoom : 1;
   syncProductionZoomLabel();
   applyIcons();
   initProductionNodeDrag();
@@ -7063,7 +7417,7 @@ function renderProductionCanvas() {
 
 function updateProductionLinks() {
   const canvas = $("productionCanvas");
-  if (!canvas || window.innerWidth <= 700) return;
+  if (!canvas || !usesChapterGraph()) return;
   canvas.querySelectorAll(".production-links path").forEach(path => {
     const from = canvas.querySelector(`[data-node="${path.dataset.from}"]`);
     const to = canvas.querySelector(`[data-node="${path.dataset.to}"]`);
@@ -7094,10 +7448,9 @@ function updateProductionLinks() {
 }
 
 function initProductionNodeDrag() {
-  if (window.innerWidth <= 700) return;
   $("productionCanvas").querySelectorAll(".production-node-head").forEach(head => {
     head.addEventListener("pointerdown", event => {
-      if (event.target.closest("button")) return;
+      if (!usesChapterGraph() || event.target.closest("button")) return;
       const node = head.closest(".production-node");
       const startX = event.clientX, startY = event.clientY;
       const left = node.offsetLeft, top = node.offsetTop;
@@ -7127,9 +7480,13 @@ function queueProductionLayoutSave() {
   clearTimeout(productionLayoutTimer);
   const workId = currentWorkId, chapterId = productionChapterId, layout = productionLayout();
   const key = `productionLayoutDraft:${currentUsername || "user"}:${workId}:${chapterId}`;
-  localStorage.setItem(key, JSON.stringify({ layout, saved_at: Date.now() }));
-  $("productionSaveStatus").textContent = "布局已本机暂存";
-  const draftSnapshot = localStorage.getItem(key);
+  let draftSnapshot = null;
+  try {
+    const value = JSON.stringify({ layout, saved_at: Date.now() });
+    localStorage.setItem(key, value);
+    draftSnapshot = value;
+  } catch { /* 仍尝试同步到服务器 */ }
+  $("productionSaveStatus").textContent = draftSnapshot ? "布局已本机暂存" : "布局暂存失败，正在同步";
   productionLayoutPending = { workId, chapterId, layout, key, draftSnapshot };
   productionLayoutTimer = setTimeout(flushProductionLayoutSave, 500);
 }
@@ -7147,10 +7504,10 @@ async function flushProductionLayoutSave() {
           chapter_id: chapterId, layout,
         }});
         if (productionChapterData && productionChapterId === chapterId) productionChapterData.layout = saved;
-        if (localStorage.getItem(key) === draftSnapshot) localStorage.removeItem(key);
+        if (draftSnapshot && localStorage.getItem(key) === draftSnapshot) localStorage.removeItem(key);
         if (productionChapterId === chapterId) $("productionSaveStatus").textContent = "布局已同步";
       } catch (e) {
-        if (productionChapterId === chapterId) $("productionSaveStatus").textContent = "布局同步失败，草稿仍在本机";
+        if (productionChapterId === chapterId) $("productionSaveStatus").textContent = draftSnapshot ? "布局同步失败，草稿仍在本机" : "布局同步和暂存均失败";
       }
     });
   }
@@ -7169,7 +7526,7 @@ function syncProductionZoomLabel() {
   $("productionZoomLabel").textContent = `${Math.round(productionZoom * 100)}%`;
 }
 function setProductionZoomAt(next, clientX, clientY) {
-  if (window.innerWidth <= 700 || !Number.isFinite(next)) return;
+  if (!usesChapterGraph() || !Number.isFinite(next)) return;
   const vp = $("productionCanvasViewport"), canvas = $("productionCanvas");
   if (!vp.clientWidth) return;
   next = Math.max(.4, Math.min(1.6, next));
@@ -7185,7 +7542,7 @@ function setProductionZoomAt(next, clientX, clientY) {
 function fitProductionCanvas() {
   const vp = $("productionCanvasViewport"), canvas = $("productionCanvas");
   const nodes = [...canvas.querySelectorAll('.production-node')];
-  if (!nodes.length || !vp.clientWidth || window.innerWidth <= 700) return;
+  if (!nodes.length || !vp.clientWidth || !usesChapterGraph()) return;
   const width = Math.max(...nodes.map(node => node.offsetLeft + node.offsetWidth)) + 20;
   const height = Math.max(...nodes.map(node => node.offsetTop + node.offsetHeight)) + 20;
   setProductionZoomAt(Math.min(1, vp.clientWidth / width, (vp.clientHeight - $("chapterPlanSummary").offsetHeight) / height));
@@ -7376,7 +7733,10 @@ function stashProductionInspectorDraft(kind = "all") {
       if ((draftKind === "state") !== isState) return;
       values[input.id] = input.type === "checkbox" ? input.checked : input.value;
     });
-    if (Object.keys(values).length) localStorage.setItem(key, JSON.stringify({ values, saved_at: Date.now() }));
+    if (Object.keys(values).length) {
+      try { localStorage.setItem(key, JSON.stringify({ values, saved_at: Date.now() })); }
+      catch { setInspectorSaveStatus(draftKind, "暂存失败，请保存后再离开"); }
+    }
   });
 }
 
@@ -8041,16 +8401,26 @@ async function analyzeProductionChapter() {
   if (!productionChapterId) return;
   if (currentChapterId === productionChapterId && !await flushEditorSave()) return;
   const button = $("productionAnalyzeBtn");
+  if (button.disabled) return;
+  button.disabled = true;
+  const chapterId = productionChapterId;
+  const mobileButton = document.querySelector(".mobile-analysis");
+  if (mobileButton) { mobileButton.disabled = true; mobileButton.textContent = "分析中…"; }
   busy(button, true, "分析中");
   try {
     const result = await api(`/api/chapters/${productionChapterId}/production/analyze`, { body: {} });
+    if (chapterId !== productionChapterId || productionSection !== "state") return;
     productionChapterData = result.production;
     productionCards = productionChapterData.after?.cards || [];
     renderProductionResources(); renderProductionCanvas(); syncProductionHeader();
     scheduleWritingGuideRefresh();
     showToast(`已整理 ${result.scene_count || 0} 个场景和 ${result.changes?.length || 0} 项变化`, "ok");
   } catch (e) { showToast("分析失败：" + e.message, "err"); }
-  finally { busy(button, false, "分析本章"); applyIcons(); }
+  finally {
+    button.disabled = false;
+    if (mobileButton) { mobileButton.disabled = false; mobileButton.textContent = "AI 分析本章"; }
+    busy(button, false, "AI 分析本章"); applyIcons();
+  }
 }
 
 async function jumpToProductionEvidence(start, end) {
@@ -8738,7 +9108,13 @@ function syncWorkspaceLayout() {
 function toggleFocus() { $("app").classList.toggle("focus"); syncWorkspaceLayout(); setTimeout(typewriterCenter, 30); }
 
 /* 顶栏「⋯更多」下拉 */
-function toggleMoreMenu(e) { e?.stopPropagation(); $("moreMenu").classList.toggle("hidden"); }
+function toggleMoreMenu(e) {
+  e?.stopPropagation();
+  if (!$("moreMenu").classList.toggle("hidden")) {
+    $("moreMenu").querySelectorAll("details").forEach(el => el.open = false);
+    $("moreMenu").scrollTop = 0;
+  }
+}
 function closeMoreMenu() { $("moreMenu").classList.add("hidden"); }
 
 /* 明暗主题：默认跟随系统，手动切换后记忆 */
@@ -8797,7 +9173,7 @@ function typewriterCenter() {
 const modalOpenOrder = new WeakMap();
 let modalOpenSequence = 0;
 function topModalOverlay() {
-  return [...document.querySelectorAll(".overlay:not(.hidden), #imageLightbox:not(.hidden)")]
+  return [...document.querySelectorAll(".overlay:not(.hidden), #imageLightbox:not(.hidden), #editReviewDrawer:not(.hidden)")]
     .filter(el => el.getClientRects().length)
     .sort((a, b) => (+getComputedStyle(a).zIndex || 0) - (+getComputedStyle(b).zIndex || 0)
       || (modalOpenOrder.get(a) || 0) - (modalOpenOrder.get(b) || 0)).at(-1);
@@ -8806,6 +9182,7 @@ function closeTopOverlay() {
   const top = topModalOverlay();
   if (!top) return false;
   if (top.id === "imageLightbox") { closeImageLightbox(); return true; }
+  if (top.id === "editReviewDrawer") { closeEditReview(); return true; }
   const closeBtn = top.querySelector(".overlay-head [data-ic='x'], .overlay-head [aria-label^='关闭'], .overlay-head [title^='关闭']");
   // 无关闭按钮的冲突对话框也消费 Esc，避免关掉其背后的工作区。
   closeBtn?.click();
@@ -8818,6 +9195,14 @@ document.addEventListener("keydown", (e) => {
   // 中文输入法组词时 Esc 是“取消组词”，不能当成关弹层
   if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
     if (closeTopOverlay()) { e.preventDefault(); return; } // 其余弹层以前按 Esc 没反应
+    const planMenu = document.querySelector(".story-plan-action-menu[open]");
+    if (planMenu) { planMenu.open = false; planMenu.querySelector("summary").focus(); return; }
+    if ($("app").classList.contains("production-open") && !$("canvasProgress").classList.contains("hidden")) {
+      toggleCanvasProgress(false); $("writingGuideFlow").focus(); return;
+    }
+    if (!$("moreMenu").classList.contains("hidden")) {
+      closeMoreMenu(); $("moreMenu").previousElementSibling.focus(); return;
+    }
   }
   const inspirationOpen = !$("inspirationWorkspace")?.classList.contains("hidden");
   const productionOpen = $("app")?.classList.contains("production-open");
@@ -8925,7 +9310,7 @@ document.addEventListener("keydown", (e) => {
         modalOpenOrder.set(overlay, ++modalOpenSequence);
         if (topModalOverlay() === overlay && !overlay.contains(document.activeElement)) card.focus({ preventScroll: true });
       } else {
-        const top = topModalOverlay(), opener = state.opener;
+        const top = topModalOverlay(), opener = overlay.id === "editReviewDrawer" ? $("content") : state.opener;
         state.opener = null;
         if (visible(opener) && opener !== document.body && (!top || top.contains(opener))) {
           opener.focus({ preventScroll: true });
@@ -8945,7 +9330,7 @@ document.addEventListener("keydown", (e) => {
       else if (!e.shiftKey && (active === last || active === card)) { e.preventDefault(); first.focus(); }
     });
   }
-  document.querySelectorAll(".overlay, #imageLightbox").forEach(registerOverlay);
+  document.querySelectorAll(".overlay, #imageLightbox, #editReviewDrawer").forEach(registerOverlay);
   // 资源图库是按需创建的，同样接入键盘与焦点管理。
   new MutationObserver(records => {
     records.forEach(record => record.addedNodes.forEach(node => {
@@ -8979,7 +9364,10 @@ $("semanticPop").addEventListener("pointerleave", () => hideSemanticPop(100));
 window.addEventListener("resize", syncSemanticEditor, { passive: true });
 $("notes").addEventListener("input", onNotesInput);
 $("chapTitle").addEventListener("input", markEditorDirty);
-window.addEventListener("pagehide", () => { if (dirty) stashEditorDraft(); });
+window.addEventListener("pagehide", () => { rememberReadingPosition(); if (dirty) stashEditorDraft(); });
+window.addEventListener("beforeunload", event => {
+  if (dirty && !stashEditorDraft()) { event.preventDefault(); event.returnValue = true; }
+});
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && dirty) stashEditorDraft();
 });
@@ -9012,9 +9400,13 @@ document.addEventListener("click", (e) => {
   }
   applyTheme(localStorage.getItem("theme"));
   applyFont(localStorage.getItem("fontSerif") === "1");
-  if (localStorage.getItem("aiOpen") === "1") $("app").classList.add("ai-open");
+  if (window.innerWidth > 700 && localStorage.getItem("aiOpen") === "1") $("app").classList.add("ai-open");
   setAiTtsBtn(); // 朗读开关按钮图标按上次状态显示
   setAgentMic(false);
+  if (token) {
+    try { await init(); return; } catch (e) { token = ""; localStorage.removeItem("token"); }
+  }
+  showLogin();
   // 根据是否开放注册，决定显示注册入口
   try {
     const s = await api("/api/signup-status", { method: "GET" });
@@ -9022,8 +9414,4 @@ document.addEventListener("click", (e) => {
     // 开放注册且无需注册码时，隐藏注册码输入框
     $("regCode").classList.toggle("hidden", !s.needs_code);
   } catch (e) {}
-  if (token) {
-    try { await init(); return; } catch (e) { token = ""; localStorage.removeItem("token"); }
-  }
-  showLogin();
 })();

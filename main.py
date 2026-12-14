@@ -40,7 +40,7 @@ async def add_browser_permission_headers(request: Request, call_next):
     # 避免发布瞬间出现新 HTML 配旧 CSS/JS 的混合版本。
     if request.url.path in {"/", "/index.html"}:
         response.headers["Cache-Control"] = "no-cache"
-    elif request.url.path in {"/style.css", "/app.js"}:
+    elif request.url.path in {"/style.css", "/workspace.css", "/app.js", "/workspace-tools.js", "/resource-images.js"}:
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable" if request.query_params.get("v") else "no-cache"
         )

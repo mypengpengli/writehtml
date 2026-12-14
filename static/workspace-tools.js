@@ -90,7 +90,7 @@ function dailyWords(recordProgress = true) {
       record = {date: today, counts: {}, deltas: {}}; changed = true;
     }
     if (recordProgress) {
-      // Server chapter metadata counts whitespace; use actual editor text consistently instead.
+      // Include unsaved edits in the local daily count.
       const count = charCount($('content').value), id = currentChapterId;
       if (!Number.isFinite(record.counts[id])) { record.counts[id] = count; changed = true; }
       const currentDelta = count - record.counts[id];
@@ -107,10 +107,9 @@ window.addEventListener('storage', e => { if (e.key?.startsWith('writehtml:daily
 let commandState = {items: [], shown: [], active: 0};
 function commandPaletteItems() {
   const items = [];
-  let group = '操作';
-  [...$('moreMenu').children].forEach(el => {
-    if (el.classList.contains('menu-label')) group = el.textContent.trim();
-    if (el.tagName === 'BUTTON' && !el.classList.contains('hidden') && !el.disabled && el.id !== 'commandPaletteBtn') {
+  $('moreMenu').querySelectorAll('button').forEach(el => {
+    const group = el.closest('details')?.querySelector('summary').textContent.trim() || '操作';
+    if (!el.matches('.hidden, .compact-story-link, :disabled, #commandPaletteBtn')) {
       items.push({group, label: el.textContent.trim(), shortcut: el.dataset.shortcut || '', run: () => el.click()});
     }
   });
@@ -122,7 +121,7 @@ function commandPaletteItems() {
     {group: '快捷', label: '开关 AI 助手', shortcut: 'Alt+A', run: () => toggleAISide()},
     {group: '快捷', label: '开关目录侧栏', shortcut: 'Alt+S', run: () => toggleSidebar()},
     {group: '快捷', label: '打开本章资料', run: () => openStoryDrawer()},
-    {group: '快捷', label: '新建章节', run: () => newChapter()},
+    {group: '快捷', label: '新建章节', run: () => newChapter(currentWorkId)},
   );
   if (typeof availableModelIds !== 'undefined' && availableModelIds.length > 1) {
     availableModelIds.forEach(modelId => items.push({
@@ -227,12 +226,12 @@ document.addEventListener('keydown', e => {
   const vp = $('productionCanvasViewport');
   let pan = null;
   vp.addEventListener('wheel', e => {
-    if (!(e.ctrlKey || e.metaKey) || innerWidth <= 700) return;
+    if (!(e.ctrlKey || e.metaKey) || !usesChapterGraph()) return;
     e.preventDefault();
     setProductionZoomAt(productionZoom * Math.exp(-Math.max(-60, Math.min(60, e.deltaY * (e.deltaMode === 1 ? 20 : 1))) * .002), e.clientX, e.clientY);
   }, {passive:false});
   vp.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || e.pointerType === 'touch' || innerWidth <= 700 || e.target.closest('.production-node, .chapter-plan-summary')) return;
+    if (e.button !== 0 || e.pointerType === 'touch' || !usesChapterGraph() || e.target.closest('.production-node, .chapter-plan-summary')) return;
     const r = vp.getBoundingClientRect();
     if (e.clientX - r.left >= vp.clientWidth || e.clientY - r.top >= vp.clientHeight) return;
     pan = {id:e.pointerId, x:e.clientX, y:e.clientY, left:vp.scrollLeft, top:vp.scrollTop};
@@ -344,7 +343,8 @@ window.addEventListener('resize', () => {
   workspaceToolsResize = requestAnimationFrame(() => {
     workspaceToolsResize = null;
     if ($('productionCanvasViewport').getClientRects().length) {
-      $('productionCanvas').style.zoom = innerWidth <= 700 ? 1 : productionZoom;
+      $('productionCanvasViewport').classList.toggle('show-graph', innerWidth > 700 && $('productionCanvasViewport').dataset.graph === '1');
+      $('productionCanvas').style.zoom = usesChapterGraph() ? productionZoom : 1;
       updateProductionLinks();
     }
     for (const id of ['relationMap', 'relationGraphExpanded']) {

@@ -147,6 +147,12 @@ def run_checks(page, output):
     page.locator('#productionStateBtn').click()
     expect(page.locator('#productionCanvasViewport')).to_be_visible()
     assert page.locator('.production-node.before .production-node-row').count() >= 12
+    expect(page.locator('.production-zoombar')).to_be_hidden()
+    expect(page.locator('.production-node.changes')).to_be_visible()
+    page.locator('.production-node.before summary').click()
+    expect(page.locator('.production-node.before .unrecorded-resources button').first).to_be_visible()
+    page.screenshot(path=output / 'chapter-checklist.png', animations='disabled')
+    page.locator('#chapterGraphSwitch').click()
     expect(page.locator('.production-zoombar')).to_be_visible()
     assert page.locator('#productionCanvas .production-canvas-toolbar').count() == 0
     for width in (1440,1100):
