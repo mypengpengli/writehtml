@@ -288,7 +288,9 @@ async def logout(request: Request):
 @app.get("/api/me")
 async def me(request: Request):
     uid = _auth(request)
-    return {"username": db.get_username(uid), "is_admin": db.is_admin(uid)}
+    return {"username": db.get_username(uid), "is_admin": db.is_admin(uid),
+            "document_max_bytes": max(1024, config.AGENT_DOCUMENT_MAX_BYTES),
+            "book_max_bytes": config.BOOK_DISASSEMBLY_MAX_BYTES}
 
 
 # ---------- 每用户大模型设置 ----------
@@ -2889,15 +2891,32 @@ def _extract_agent_document(filename, data):
     }
 
 
+async def _read_document_upload(request: Request, limit: int, label: str) -> bytes:
+    """Check known lengths before buffering, and bound requests without a length too."""
+    def check_size(size):
+        if size > limit:
+            raise HTTPException(413, f"{label}大小超过单文件上限 {limit / (1024 * 1024):g} MB，请压缩或拆分后重试")
+
+    length = request.headers.get("content-length")
+    if length:
+        try:
+            check_size(int(length))
+        except ValueError:
+            raise HTTPException(400, "文件长度无效")
+    with io.BytesIO() as buffer:
+        async for chunk in request.stream():
+            check_size(buffer.tell() + len(chunk))
+            buffer.write(chunk)
+        if not buffer.tell():
+            raise HTTPException(400, f"没有收到{label}")
+        return buffer.getvalue()
+
+
 @app.post("/api/agent/documents/extract")
 async def extract_agent_document(request: Request):
     """Extract a supported document for use as transient, current-turn Agent context."""
     uid = _auth(request)
-    data = await request.body()
-    if not data:
-        raise HTTPException(400, "没有收到文档")
-    if len(data) > max(1024, int(config.AGENT_DOCUMENT_MAX_BYTES)):
-        raise HTTPException(413, "文档过大，请压缩或拆分后重试")
+    data = await _read_document_upload(request, max(1024, config.AGENT_DOCUMENT_MAX_BYTES), "文档")
     filename = unquote(request.headers.get("X-File-Name") or "附件")
     filename = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()[:240]
     if not filename:
@@ -2922,7 +2941,7 @@ async def extract_agent_document(request: Request):
                     raise HTTPException(400, '此 Word 含图片，请先选择作品再上传，以保存图片及归属')
         except zipfile.BadZipFile:
             pass
-    return _extract_agent_document(filename, data)
+    return await asyncio.to_thread(_extract_agent_document, filename, data)
 
 
 # ---------- 拆书引擎：切章预览、逐章分析、暂停续跑 ----------
@@ -3297,11 +3316,7 @@ async def list_disassembly_jobs(request: Request):
 @app.post("/api/disassembly/prepare")
 async def prepare_disassembly(request: Request):
     uid = _auth(request)
-    data = await request.body()
-    if not data:
-        raise HTTPException(400, "没有收到书稿")
-    if len(data) > config.BOOK_DISASSEMBLY_MAX_BYTES:
-        raise HTTPException(413, "书稿文件过大")
+    data = await _read_document_upload(request, config.BOOK_DISASSEMBLY_MAX_BYTES, "书稿")
     filename = unquote(request.headers.get("X-File-Name") or "导入书稿")
     filename = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()[:240]
     strategy = request.headers.get("X-Disassembly-Strategy") or "close_reading"
@@ -3310,7 +3325,7 @@ async def prepare_disassembly(request: Request):
     mode = request.headers.get("X-Disassembly-Mode") or "merge"
     if mode not in {"new", "merge"}:
         raise HTTPException(400, "拆书目标模式无效")
-    text = _extract_book_document(filename, data)
+    text = await asyncio.to_thread(_extract_book_document, filename, data)
     chapters = _split_book_chapters(text)
     created_work = None
     if mode == "new":

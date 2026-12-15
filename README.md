@@ -281,7 +281,9 @@ caddy reverse-proxy --from your.domain --to localhost:9123
 ## 说明
 
 - **语音直发与转写**：默认直发语音时，当前 AI 模型必须支持音频输入；不支持会明确提示，关闭直发即可改用转写。转写服务要求 `/audio/transcriptions`，可沿用中转站的 Base URL/Key 并自由填写其支持的模型 ID，也可使用独立服务。若中转站只有 `/chat/completions` 而没有音频转写路由，换普通聊天模型 ID 仍然无法转写。
-- **文档附件边界**：默认单文件最大 25MB，提取后单文件最多 120000 字符、本轮合计最多 160000 字符、最多 8 份；可用 `AGENT_DOCUMENT_MAX_BYTES`、`AGENT_DOCUMENT_MAX_CHARS`、`AGENT_DOCUMENT_TOTAL_MAX_CHARS` 和 `AGENT_DOCUMENT_MAX_FILES` 调整。附件全文默认只进入当前回合；只有作者主动「存为长期」后，才进入当前作品的长期资料库并在后续回合按匹配结果召回。
+- **文档上传**。AI 附件和资料中心默认每份最多 50 MB（52,428,800 字节），由 `AGENT_DOCUMENT_MAX_BYTES` 控制。拆书有独立的 `BOOK_DISASSEMBLY_MAX_BYTES`，默认同为 50 MB。旧版 `.doc` 请先另存为 `.docx`。带图 Word 需要先选作品。附件和资料中心导入 Word 时，解压后最多 100 MB，最多导入 200 张图片，单张图片仍受 `ENTITY_IMAGE_MAX_BYTES` 限制。
+- **上传失败排查**。若页面显示 25 MB，检查服务器 `.env` 是否保留了旧值 `26214400`。使用 Docker Compose 时，更新代码和配置后执行 `docker compose up -d --build`。若小于页面上限仍收到 413，请检查站点、反向代理或 CDN 是否有更低的上传限制。使用 Nginx 时，确保 `/api/agent/documents/extract` 和 `/api/disassembly/prepare` 对应的 `location` 允许至少 `client_max_body_size 50m;`，检查配置后重载。
+- **附件内容**。默认每份最多向 AI 发送 120000 字符，每轮合计最多 160000 字符、最多 8 份。可用 `AGENT_DOCUMENT_MAX_CHARS`、`AGENT_DOCUMENT_TOTAL_MAX_CHARS` 和 `AGENT_DOCUMENT_MAX_FILES` 调整。Word 图文归档可保留全文。AI 附件默认只用于当前回合，选择「存为长期」或从资料中心上传后才进入长期参考资料，每份长期资料最多 12 万字符。
 - **AI Skills 的来源**：仓库 `builtin_skills/` 中的 Skill 会以只读内置项同步给所有现有和新账号；网页导入的 `SKILL.md` / ZIP 只作为数据库中的文本规则和资料；Pi 原生 Skills、扩展和包则从服务器文件系统按 Pi 标准加载，并可使用 Pi 原生工具。三者来源不同，不要把不可信网页上传包当作服务器本机 Pi 包安装。
 - **灵感素材限制**：默认单张图片 20MB、音频 100MB、视频 300MB，每个用户去重后总计 5GB；都可通过 `INSPIRATION_*` 环境变量调整。上传会校验扩展名、MIME、文件签名和 SHA-256。
 - API key 只存在服务器数据库里（按用户隔离，前端只调自家后端，不暴露 key）。

@@ -358,6 +358,21 @@ _docx_doc = c.post(
              "X-File-Name": "reference.docx"},
 ).json()
 ok(_docx_doc["type"] == "docx" and "Word reference text" in _docx_doc["text"], "附件提取 docx")
+_upload_limit = config.AGENT_DOCUMENT_MAX_BYTES
+try:
+    config.AGENT_DOCUMENT_MAX_BYTES = len(_docx_buffer.getvalue())
+    _limit_headers = {**H(tokA), "X-File-Name": "limit.docx"}
+    _extract_url = "/api/agent/documents/extract"
+    ok(c.get("/api/me", headers=H(tokA)).json()["document_max_bytes"] == config.AGENT_DOCUMENT_MAX_BYTES,
+       "上传预检读取实际配置上限")
+    ok(c.post(_extract_url, content=_docx_buffer.getvalue(), headers=_limit_headers).status_code == 200,
+       "等于单文件上限的 Word 可以上传")
+    _oversize = c.post(_extract_url, content=_docx_buffer.getvalue() + b"x", headers=_limit_headers)
+    ok(_oversize.status_code == 413 and "上限" in _oversize.json()["detail"], "超限上传返回可读原因")
+    ok(c.post(_extract_url, content=iter([_docx_buffer.getvalue(), b"x"]), headers=_limit_headers).status_code == 413,
+       "没有 Content-Length 的分段请求也执行上限")
+finally:
+    config.AGENT_DOCUMENT_MAX_BYTES = _upload_limit
 _pdf_doc = c.post(
     "/api/agent/documents/extract", content=_simple_pdf(),
     headers={**H(tokA), "Content-Type": "application/pdf", "X-File-Name": "reference.pdf"},

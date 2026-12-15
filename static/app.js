@@ -49,6 +49,7 @@ let agentSkillsWorkId = undefined;
 let agentSkillsRequest = 0;
 let activeAgentSkillIds = new Set();
 let pendingAgentDocuments = [];
+let documentMaxBytes, bookMaxBytes;
 let materialData = null;
 let currentUsername = "";
 // 写作工作台：剧情、章节流程、关系、提醒与本回合上下文共用一个右侧抽屉。
@@ -362,6 +363,10 @@ function appendText(t) {
 /* ---------- 登录 / 注册 ---------- */
 
 function showLogin() {
+  pendingAgentDocuments = [];
+  renderAgentDocuments();
+  $("agentUploadStatus").textContent = "";
+  $("materialUploadStatus").textContent = "";
   if (dirty) stashEditorDraft();
   rememberReadingPosition();
   currentWorkId = currentChapterId = null;
@@ -422,6 +427,14 @@ async function init() {
     agentConversationSummary = ""; agentSessionScopeKey = "";
   }
   currentUsername = me.username || "";
+  documentMaxBytes = me.document_max_bytes;
+  bookMaxBytes = me.book_max_bytes;
+  if (documentMaxBytes) {
+    const limit = `单份上限 ${uploadSize(documentMaxBytes)}`;
+    $("agentDocumentBtn").title = `添加 TXT、Markdown、Word (.docx) 或 PDF，${limit}`;
+    $("materialUploadBtn").title = `选择文档上传，${limit}`;
+    $("materialUploadLimit").textContent = limit + "。";
+  }
   $("meName").textContent = me.username || "作品目录";
   $("meName").title = me.username || "作品目录";
   if (me.is_admin) $("adminBtn").classList.remove("hidden");
@@ -1282,29 +1295,67 @@ async function saveAgentDocumentAsMaterial(index) {
   } catch (e) { showToast("保存长期资料失败：" + e.message, "err"); }
 }
 
+function uploadSize(bytes) {
+  if (bytes < 1048576) return `${bytes.toLocaleString()} 字节`;
+  return `${Number((bytes / 1048576).toFixed(2))} MB`;
+}
+
+// XHR exposes bytes sent separately from the time spent parsing a Word archive.
+function uploadDocument(file, status, {workId, bookHeaders} = {}) {
+  status.classList.remove("failed");
+  const limit = bookHeaders ? bookMaxBytes : documentMaxBytes;
+  if (/\.doc$/i.test(file.name)) throw new Error("请在 Word 中另存为 .docx 后再上传。");
+  if (limit && file.size > limit) {
+    const size = uploadSize(file.size) === uploadSize(limit)
+      ? `超出 ${(file.size - limit).toLocaleString()} 字节` : uploadSize(file.size);
+    throw new Error(`${file.name}（${size}）超过单文件上限 ${uploadSize(limit)}，请压缩图片或拆分文档。`);
+  }
+  const label = `${file.name}（${uploadSize(file.size)}）`;
+  status.textContent = `正在上传 ${label}`;
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", bookHeaders ? "/api/disassembly/prepare" : "/api/agent/documents/extract");
+    xhr.responseType = "json";
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    if (token) xhr.setRequestHeader("Authorization", "Bearer " + token);
+    if (workId) xhr.setRequestHeader("X-Work-Id", String(workId));
+    for (const [key, value] of Object.entries(bookHeaders || {})) xhr.setRequestHeader(key, value);
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total) status.textContent = `正在上传 ${Math.floor(100 * event.loaded / event.total)}% · ${label}`;
+    };
+    xhr.upload.onload = () => {
+      status.textContent = bookHeaders ? "已发送，正在解析并切章…" : "已发送，正在解析文档…";
+    };
+    xhr.onerror = xhr.onabort = () => reject(new Error("上传中断，请检查网络和服务器上传限制后重试。"));
+    xhr.onload = () => {
+      if (xhr.status === 401) { showLogin(); reject(new Error("请重新登录")); return; }
+      if (xhr.status === 200 && xhr.response) { resolve(xhr.response); return; }
+      const detail = xhr.response?.detail;
+      const fallback = xhr.status === 413
+        ? "服务器拒绝了文件（413），请检查站点反向代理的上传大小限制。"
+        : `服务器无法处理文档（HTTP ${xhr.status}），请稍后重试。`;
+      reject(new Error((typeof detail === "string" ? detail : detail?.message) || fallback));
+    };
+    xhr.send(file);
+  });
+}
+
 async function addAgentDocuments(fileList) {
   const input = $("agentDocumentFiles");
   const files = Array.from(fileList || []);
   if (input) input.value = "";
   if (!files.length) return;
   const button = $("agentDocumentBtn");
+  if (button.disabled) return;
+  const status = $("agentUploadStatus"), workId = currentWorkId, session = token;
   button.disabled = true;
   button.classList.add("is-busy");
   try {
     for (const file of files) {
-      const response = await fetch("/api/agent/documents/extract", {
-        method: "POST",
-        headers: {
-          "Content-Type": file.type || "application/octet-stream",
-          "X-File-Name": encodeURIComponent(file.name),
-          ...(currentWorkId ? {'X-Work-Id':String(currentWorkId)} : {}),
-          ...(token ? { Authorization: "Bearer " + token } : {}),
-        },
-        body: file,
-      });
-      if (response.status === 401) { showLogin(); throw new Error("未登录"); }
-      if (!response.ok) throw new Error(await responseError(response));
-      const document = await response.json();
+      const document = await uploadDocument(file, status, {workId});
+      if (session !== token || workId !== currentWorkId) throw new Error("作品已切换，未将附件加入当前作品。");
+      status.textContent = "";
       const existing = pendingAgentDocuments.findIndex(item => item.name === document.name);
       if (existing >= 0) pendingAgentDocuments.splice(existing, 1, document);
       else pendingAgentDocuments.push(document);
@@ -1313,7 +1364,9 @@ async function addAgentDocuments(fileList) {
       if(document.warnings?.length)showToast(`文档有 ${document.warnings.length} 项图片读取提示，请在图片素材中核对`,'err');
     }
   } catch (e) {
-    showToast("添加附件失败：" + e.message, "err");
+    if (session !== token) return;
+    status.classList.add("failed");
+    status.textContent = "添加附件失败。" + e.message;
   } finally {
     button.disabled = false;
     button.classList.remove("is-busy");
@@ -2774,18 +2827,15 @@ async function prepareDisassembly() {
   if (!file) { $("disassemblyPrepareMsg").textContent = "请先选择书稿文件"; return; }
   const mode = $("disassemblyMode").value;
   if (mode === "merge" && !currentWorkId) { $("disassemblyPrepareMsg").textContent = "当前没有可合入的作品，请选择新建作品"; return; }
-  const button = $("disassemblyPrepareBtn"); busy(button, true, "切章中");
-  $("disassemblyPrepareMsg").textContent = "正在读取并自动切章…";
+  const button = $("disassemblyPrepareBtn");
+  if (button.disabled) return;
+  button.disabled = true;
+  busy(button, true, "处理中");
   try {
-    const headers = {
-      "Content-Type": file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(file.name),
+    const prepared = await uploadDocument(file, $("disassemblyPrepareMsg"), {bookHeaders: {
       "X-Disassembly-Mode": mode, "X-Disassembly-Strategy": $("disassemblyStrategy").value,
       "X-Target-Work-Id": String(currentWorkId || ""), "X-Project-Title": encodeURIComponent($("disassemblyTitle").value.trim()),
-      ...(token ? { Authorization: "Bearer " + token } : {}),
-    };
-    const response = await fetch("/api/disassembly/prepare", { method: "POST", headers, body: file });
-    if (!response.ok) throw new Error(await responseError(response));
-    const prepared = await response.json();
+    }});
     currentDisassemblyJob = prepared.job;
     disassemblyJobs = [prepared.job, ...disassemblyJobs.filter(job => job.id !== prepared.job.id)];
     if (prepared.created_work) {
@@ -2795,7 +2845,7 @@ async function prepareDisassembly() {
     renderDisassemblyJobSwitch(); renderDisassemblyJob();
     $("disassemblyPrepareMsg").textContent = `已识别 ${prepared.chapter_count} 章、${prepared.source_chars} 字；请检查右侧切章结果后开始分析。`;
   } catch (e) { $("disassemblyPrepareMsg").textContent = e.message; }
-  finally { busy(button, false, "上传并自动切章"); }
+  finally { button.disabled = false; busy(button, false, "上传并自动切章"); }
 }
 async function startDisassembly() {
   if (!currentDisassemblyJob || disassemblyRunning) return;
@@ -2855,6 +2905,7 @@ function materialSettingsValue() {
   };
 }
 async function openMaterialHub() {
+  if (!$("materialUploadBtn").disabled) $("materialUploadStatus").textContent = "";
   if (!currentWorkId) { showToast("先选择一个作品", "err"); return; }
   $("materialOverlay").classList.remove("hidden");
   await loadMaterialHub();
@@ -2964,17 +3015,23 @@ async function removeMaterialReference(mountId) {
 function chooseMaterialDocument() { $("materialDocumentFile").click(); }
 async function addMaterialDocument(file) {
   const input = $("materialDocumentFile");
-  if (!file || !currentWorkId) return;
+  const button = $("materialUploadBtn"), status = $("materialUploadStatus");
+  const workId = currentWorkId, session = token;
+  if (!file || !workId || button.disabled) return;
+  button.disabled = true;
   try {
-    const response = await fetch("/api/agent/documents/extract", {
-      method: "POST", headers: { "Content-Type": file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(file.name), ...(token ? { Authorization: "Bearer " + token } : {}) }, body: file,
-    });
-    if (!response.ok) throw new Error(await responseError(response));
-    const document = await response.json();
-    await api(`/api/works/${currentWorkId}/materials/documents`, { body: { name: document.name, content: document.text, enabled: true, pinned: false } });
-    await loadMaterialHub(); showToast(`${document.name} 已存为长期资料`, "ok");
-  } catch (e) { showToast("长期资料保存失败：" + e.message, "err"); }
-  finally { if (input) input.value = ""; }
+    const document = await uploadDocument(file, status, {workId});
+    if (session !== token || currentWorkId !== workId) throw new Error("作品已切换，请返回原作品重试。");
+    status.textContent = "正在保存长期资料…";
+    await api(`/api/works/${workId}/materials/documents`, { body: { name: document.name, content: document.text, enabled: true, pinned: false } });
+    if (session !== token || currentWorkId !== workId) return;
+    await loadMaterialHub();
+    status.textContent = `${document.name} 已存为长期资料${document.truncated ? `，仅保存前 ${document.chars} 字符` : ""}${document.warnings?.length ? `，${document.warnings.length} 项图片读取提示` : ""}`;
+  } catch (e) {
+    if (session !== token) return;
+    status.classList.add("failed");
+    status.textContent = "长期资料保存失败。" + e.message;
+  } finally { button.disabled = false; input.value = ""; }
 }
 async function updateMaterialDocument(documentId, changes) {
   try { await api(`/api/works/${currentWorkId}/materials/documents/${documentId}`, { method: "PUT", body: changes }); await loadMaterialHub(); }
@@ -3953,6 +4010,7 @@ function speakLatestAgentTurn() {
 }
 async function sendAgent(guideAction = null) {
   if (agentBusy) return;
+  if ($("agentDocumentBtn").disabled) { showToast("请等附件解析完成再发送", "err"); return; }
   const el = $("agentInput");
   let text = el.value.trim();
   const documents = pendingAgentDocuments.map(({ name, text: content, document_id }) => ({ name, text: content, document_id }));

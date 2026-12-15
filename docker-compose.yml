@@ -8,6 +8,8 @@ services:
     environment:
       # 数据库放在挂载卷里，容器重建不丢稿
       - DB_PATH=/data/writehtml.db
+      - AGENT_DOCUMENT_MAX_BYTES=${AGENT_DOCUMENT_MAX_BYTES:-52428800}
+      - BOOK_DISASSEMBLY_MAX_BYTES=${BOOK_DISASSEMBLY_MAX_BYTES:-52428800}
       # 凭注册码开放注册；必须在服务器 .env 中设置，不能提交到仓库。
       - ALLOW_SIGNUP=false
       - SIGNUP_CODE=${SIGNUP_CODE:-}

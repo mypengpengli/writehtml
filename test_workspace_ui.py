@@ -18,6 +18,48 @@ from test_workspace_tools_ui import run_checks as check_workspace_tools
 from test_editor_flow_ui import check_editor_flow
 
 
+def check_word_uploads(browser, base, output):
+    """Exercise the old 25 MiB failure boundary without committing a large fixture."""
+    large = output / 'large.docx'
+    # Preserve the real paragraphs and image relationships, pad an unreferenced ZIP part.
+    with zipfile.ZipFile(output / 'visual-import.docx') as source, zipfile.ZipFile(large, 'w') as dest:
+        for entry in source.infolist():
+            dest.writestr(entry, source.read(entry))
+        with dest.open('padding.bin', 'w') as padding:
+            for _ in range(36):
+                padding.write(bytes(1024 * 1024))
+    page = browser.new_page()
+    page.goto(base)
+    page.locator('#user').fill('admin')
+    page.locator('#pwd').fill('UiTestPass123!')
+    page.locator('#pwd').press('Enter')
+    page.wait_for_function('editorReady()')
+    page.locator('#aiToggleBtn').click()
+    upload = page.locator('#agentDocumentFiles')
+    path = '**/api/agent/documents/extract'
+    page.route(path, lambda r: r.fulfill(status=413, content_type='text/html', body='<html>Too large</html>'))
+    upload.set_input_files(output / 'visual-import.docx')
+    expect(page.locator('#agentUploadStatus')).to_contain_text('反向代理')
+    page.unroute(path)
+    with page.expect_file_chooser() as chooser:
+        page.locator('#agentDocumentBtn').click()
+    chooser.value.set_files(large)
+    expect(page.locator('.agent-document-chip')).to_contain_text('2 图', timeout=30000)
+    expect(page.locator('#agentUploadStatus')).to_be_empty()
+    page.evaluate('openMaterialHub()')
+    page.locator('#materialDocumentFile').set_input_files(large)
+    expect(page.locator('#materialUploadStatus')).to_contain_text('已存为长期资料', timeout=30000)
+    expect(page.locator('#materialDocumentList')).to_contain_text('large.docx')
+    page.evaluate('closeMaterialHub()')
+    page.evaluate('openDisassembly()')
+    page.locator('#disassemblyFile').set_input_files(large)
+    page.locator('#disassemblyPrepareBtn').click()
+    expect(page.locator('#disassemblyPrepareMsg')).to_contain_text('已识别', timeout=30000)
+    page.context.close()
+    large.unlink()
+    print('36 MiB Word uploads passed: attachments, reference library, book import and proxy feedback')
+
+
 def check_ux_optimization(page, output):
     """Regress real editor persistence, modal nesting and measured sandbox geometry."""
     page.set_viewport_size({'width': 1440, 'height': 900})
@@ -501,6 +543,7 @@ try:
         check_ux_optimization(page, output)
         check_workspace_tools(page, output)
         assert not errors, errors
+        check_word_uploads(browser, base, output)
         browser.close()
     print('Workspace UI checks passed. Screenshots:', output)
     for regression in ('test_story_plan_ui.py', 'test_writing_packs_ui.py'):

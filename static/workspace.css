@@ -656,6 +656,9 @@ body.col-resizing { user-select: none; cursor: col-resize; }
 .semantic-text .semantic-token:not(:hover,:focus) { background: transparent; box-shadow: inset 0 -1px var(--editor-focus); border-radius: 0; }
 .ai-side .ai-head { min-height: 58px; }
 .ai-side .agent-tool-group { background: transparent; border: none; padding: 4px 0; }
+.document-upload:empty { display: none; }
+.document-upload { padding: 8px 12px; font-size: 13px; overflow-wrap: anywhere; color: var(--accent-text); }
+.document-upload.failed { color: var(--danger); background: var(--danger-bg); }
 .ai-side .composer-help { background: var(--editor-paper); border-top: 1px solid var(--line); }
 .ai-side .composer-help button { border: 0; background: transparent; color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 @media (min-width: 371px) { #moreMenu .compact-story-link { display: none; } }
