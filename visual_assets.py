@@ -261,6 +261,10 @@ def inspect_image(image_id, uid):
     if not row:
         raise VisualAssetError("图片不存在")
     data = image_generation.resolve_image_path(row["image_path"]).read_bytes()
+    return image_preview(data)
+
+
+def image_preview(data):
     image_info(data)
     # Send a bounded preview to the model; preserve the original stored image for downloads.
     with Image.open(io.BytesIO(data)) as image:

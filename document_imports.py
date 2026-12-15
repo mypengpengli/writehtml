@@ -3,6 +3,9 @@ import hashlib
 import io
 import json
 import re
+import secrets
+import sys
+import threading
 import time
 import zipfile
 
@@ -12,6 +15,67 @@ from docx.oxml.ns import qn
 import db
 import image_generation
 import visual_assets
+
+
+# The app already uses single-process login sessions. Only pending Word files
+# needing image tools or pagination have server state. No temp files or DB rows.
+PENDING_SECONDS = 15 * 60
+PENDING_BYTES = 256 * 1024 * 1024
+_pending = {}
+_pending_lock = threading.Lock()
+
+
+def _expire(token):
+    with _pending_lock:
+        _pending.pop(token, None)
+
+
+def pending_word(token, uid, wid, *, take=False):
+    """A preview can peek. Exactly one turn can take ownership of the data."""
+    with _pending_lock:
+        entry = _pending.get(token)
+        if not entry or entry['uid'] != uid or entry['wid'] != wid:
+            return None
+        expired = time.monotonic() >= entry['expires']
+        if expired or take:
+            _pending.pop(token)['timer'].cancel()
+        return None if expired else entry['document']
+
+
+def prepare_word(filename, data, uid, wid, limit):
+    if not db.get_work(wid, uid):
+        raise visual_assets.VisualAssetError('请先选择当前作品')
+    parsed = parse_word(data)
+    if not parsed['text'].strip():
+        raise visual_assets.VisualAssetError('Word 中没有可读取的文字或图片')
+    # Negative IDs are read-only references. They can never select a saved asset.
+    doc_id = -1 - secrets.randbits(48)
+    blobs = {}
+    labels = {}
+    for image in parsed['images']:
+        index = image['source_index']
+        image['id'] = doc_id - index
+        blobs[image['id']] = image.pop('data')
+        labels[index] = f"[本轮图片 ${image['id']}：{image['label']}]"
+    parsed['text'] = re.sub(r'\[\[WORD_IMAGE_(\d{1,3})\]\]',
+                            lambda m: labels.get(int(m[1]), m[0]), parsed['text'])
+    parsed.update(id=doc_id, name=filename)
+    if not blobs and len(parsed['text']) <= limit:
+        return parsed, None
+    # Count shared image parts only once. Bound both retained bytes and timers.
+    size = sum({id(blob): len(blob) for blob in blobs.values()}.values())
+    size += sys.getsizeof(parsed['text']) + sys.getsizeof(json.dumps([parsed['images'], parsed['warnings']], ensure_ascii=False))
+    document = {**parsed, 'blobs': blobs}
+    token = secrets.token_urlsafe(32)
+    timer = threading.Timer(PENDING_SECONDS, _expire, args=(token,))
+    timer.daemon = True
+    with _pending_lock:
+        if len(_pending) >= 64 or size + sum(v['size'] for v in _pending.values()) > PENDING_BYTES:
+            raise visual_assets.VisualAssetError('临时附件空间不足，请先发送或移除待处理的附件，稍后重试')
+        _pending[token] = dict(uid=uid, wid=wid, document=document, size=size,
+                               expires=time.monotonic() + PENDING_SECONDS, timer=timer)
+        timer.start()
+    return parsed, token
 
 
 def parse_word(data):

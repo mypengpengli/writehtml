@@ -363,6 +363,7 @@ function appendText(t) {
 /* ---------- 登录 / 注册 ---------- */
 
 function showLogin() {
+  pendingAgentDocuments.forEach(discardAgentDocument);
   pendingAgentDocuments = [];
   renderAgentDocuments();
   $("agentUploadStatus").textContent = "";
@@ -431,7 +432,7 @@ async function init() {
   bookMaxBytes = me.book_max_bytes;
   if (documentMaxBytes) {
     const limit = `单份上限 ${uploadSize(documentMaxBytes)}`;
-    $("agentDocumentBtn").title = `添加 TXT、Markdown、Word (.docx) 或 PDF，${limit}`;
+    $("agentDocumentBtn").title = `仅本轮使用，分析后释放。支持 TXT、Markdown、Word (.docx) 或 PDF，${limit}`;
     $("materialUploadBtn").title = `选择文档上传，${limit}`;
     $("materialUploadLimit").textContent = limit + "。";
   }
@@ -600,6 +601,11 @@ async function selectWork(wid) {
 
 async function loadChapters() {
   if (dirty && !await flushEditorSave()) return;
+  if (pendingAgentDocuments.some(doc => doc.workId !== currentWorkId)) {
+    pendingAgentDocuments.forEach(discardAgentDocument);
+    pendingAgentDocuments = [];
+    renderAgentDocuments();
+  }
   const request = beginEditorLoad();
   chaptersLoadedWorkId = null;
   if (!currentWorkId) {
@@ -1262,18 +1268,71 @@ function renderAgentDocuments() {
     <div class="agent-document-chip" title="${esc(document.name)}">
       ${svg("paperclip")}
       <span>${esc(document.name)}</span>
-      <small>${document.chars.toLocaleString()} 字${document.truncated ? " · 已截取" : ""}${document.images?.length ? ` · ${document.images.length} 图` : ''}</small>
+      <small>${document.document_id ? '已保存' : '仅本轮'} · ${document.chars.toLocaleString()} 字${document.truncated ? " · 已截取" : ""}${document.images?.length ? ` · ${document.images.length} 图` : ''}</small>
+      ${document.file ? `<button onclick="archiveAgentWord(${index})" title="将 Word 全文和图片长期保存在当前作品，之后可查看图片或让 AI 归档">保存图文</button>` : ''}
       ${document.document_id ? `<button onclick="openResourceImageGallery(null,null,${document.document_id})">查看图片</button>` : ''}
       ${document.document_id ? `<button onclick="askAgentToImportDocument(${index})" ${agentBusy?'disabled':''}>AI 归档</button>` : ''}
-      ${currentWorkId ? `<button class="agent-document-save" onclick="saveAgentDocumentAsMaterial(${index})" title="保存后可在以后回合按需召回">存为长期</button>` : ""}
+      ${currentWorkId && !document.file ? `<button class="agent-document-save" onclick="saveAgentDocumentAsMaterial(${index})" title="保存文字供以后回合召回">存为长期</button>` : ""}
       <button class="ic" onclick="removeAgentDocument(${index})" title="移除附件">${svg("x")}</button>
     </div>`).join("");
 }
 
+function discardAgentDocument(doc) {
+  if (!doc?.attachment_token || !token) return;
+  // Best effort on dismissal. Expiry also covers closed tabs and interrupted requests.
+  fetch("/api/agent/documents/discard", {
+    method: "POST", keepalive: true,
+    headers: {"Content-Type": "application/json", Authorization: "Bearer " + token},
+    body: JSON.stringify({work_id: doc.workId, attachment_token: doc.attachment_token}),
+  }).catch(() => {});
+}
+
 function removeAgentDocument(index) {
-  if (agentBusy) return;
-  pendingAgentDocuments.splice(index, 1);
+  if (agentBusy || $("agentDocumentBtn").disabled) return;
+  discardAgentDocument(pendingAgentDocuments.splice(index, 1)[0]);
   renderAgentDocuments();
+}
+
+async function archiveAgentWord(index) {
+  const doc = pendingAgentDocuments[index], button = $("agentDocumentBtn");
+  if (!doc?.file || agentBusy || button.disabled || doc.workId !== currentWorkId) return;
+  const status = $("agentUploadStatus"), session = token;
+  button.disabled = true;
+  try {
+    const saved = await uploadDocument(doc.file, status, {workId: doc.workId, archive: true});
+    if (session !== token || pendingAgentDocuments[index] !== doc) return;
+    if (!saved.document_id) throw new Error("未能保存图文");
+    discardAgentDocument(doc);
+    pendingAgentDocuments[index] = {...saved, workId: doc.workId};
+    status.textContent = "";
+    renderAgentDocuments();
+    showToast("图文已长期保存在当前作品", "ok");
+  } catch (e) {
+    if (session !== token) return;
+    status.classList.add("failed");
+    status.textContent = "保存图文失败。" + e.message;
+  } finally { button.disabled = false; }
+}
+
+async function agentDocumentPayload() {
+  const result = [], status = $("agentUploadStatus");
+  for (const doc of pendingAgentDocuments) {
+    if (doc.workId !== currentWorkId) throw new Error("作品已切换，请重新添加附件。");
+    if (doc.attachment_token && Date.now() >= doc.refreshAt) {
+      // The file is browser-local. Renew only when sending after timeout or retrying.
+      discardAgentDocument(doc);
+      const renewed = await uploadDocument(doc.file, status, {workId: doc.workId});
+      status.textContent = "";
+      if (!pendingAgentDocuments.includes(doc) || doc.workId !== currentWorkId) {
+        discardAgentDocument({...renewed, workId: doc.workId});
+        throw new Error("附件已移除或作品已切换，请重新发送。");
+      }
+      Object.assign(doc, renewed, {refreshAt: Date.now() + (renewed.expires_in - 5) * 1000});
+    }
+    const {name, text, document_id, attachment_token} = doc;
+    result.push({name, text, document_id, attachment_token});
+  }
+  return result;
 }
 
 function askAgentToImportDocument(index) {
@@ -1301,7 +1360,7 @@ function uploadSize(bytes) {
 }
 
 // XHR exposes bytes sent separately from the time spent parsing a Word archive.
-function uploadDocument(file, status, {workId, bookHeaders} = {}) {
+function uploadDocument(file, status, {workId, bookHeaders, archive = false} = {}) {
   status.classList.remove("failed");
   const limit = bookHeaders ? bookMaxBytes : documentMaxBytes;
   if (/\.doc$/i.test(file.name)) throw new Error("请在 Word 中另存为 .docx 后再上传。");
@@ -1320,6 +1379,7 @@ function uploadDocument(file, status, {workId, bookHeaders} = {}) {
     xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
     if (token) xhr.setRequestHeader("Authorization", "Bearer " + token);
     if (workId) xhr.setRequestHeader("X-Work-Id", String(workId));
+    if (archive) xhr.setRequestHeader("X-Document-Use", "archive");
     for (const [key, value] of Object.entries(bookHeaders || {})) xhr.setRequestHeader(key, value);
     xhr.upload.onprogress = event => {
       if (event.lengthComputable && event.total) status.textContent = `正在上传 ${Math.floor(100 * event.loaded / event.total)}% · ${label}`;
@@ -1354,14 +1414,17 @@ async function addAgentDocuments(fileList) {
   try {
     for (const file of files) {
       const document = await uploadDocument(file, status, {workId});
+      document.workId = workId;
+      if (workId && document.type === "docx" && !document.document_id) document.file = file;
+      if (document.attachment_token) document.refreshAt = Date.now() + (document.expires_in - 5) * 1000;
       if (session !== token || workId !== currentWorkId) throw new Error("作品已切换，未将附件加入当前作品。");
       status.textContent = "";
       const existing = pendingAgentDocuments.findIndex(item => item.name === document.name);
-      if (existing >= 0) pendingAgentDocuments.splice(existing, 1, document);
+      if (existing >= 0) discardAgentDocument(pendingAgentDocuments.splice(existing, 1, document)[0]);
       else pendingAgentDocuments.push(document);
       renderAgentDocuments();
       showToast(`${document.name} 已加入本轮资料${document.truncated ? "（内容较长，已截取）" : ""}`, "ok");
-      if(document.warnings?.length)showToast(`文档有 ${document.warnings.length} 项图片读取提示，请在图片素材中核对`,'err');
+      if(document.warnings?.length)showToast(`文档有 ${document.warnings.length} 项图片读取提示：${document.warnings[0]}`,'err');
     }
   } catch (e) {
     if (session !== token) return;
@@ -3020,7 +3083,7 @@ async function addMaterialDocument(file) {
   if (!file || !workId || button.disabled) return;
   button.disabled = true;
   try {
-    const document = await uploadDocument(file, status, {workId});
+    const document = await uploadDocument(file, status, {workId, archive: true});
     if (session !== token || currentWorkId !== workId) throw new Error("作品已切换，请返回原作品重试。");
     status.textContent = "正在保存长期资料…";
     await api(`/api/works/${workId}/materials/documents`, { body: { name: document.name, content: document.text, enabled: true, pinned: false } });
@@ -4013,8 +4076,7 @@ async function sendAgent(guideAction = null) {
   if ($("agentDocumentBtn").disabled) { showToast("请等附件解析完成再发送", "err"); return; }
   const el = $("agentInput");
   let text = el.value.trim();
-  const documents = pendingAgentDocuments.map(({ name, text: content, document_id }) => ({ name, text: content, document_id }));
-  if (!text && documents.length) text = "请阅读并根据本轮附件协助我。";
+  if (!text && pendingAgentDocuments.length) text = "请阅读并根据本轮附件协助我。";
   if (!text) return;
   const conversationMode = agentConversationMode;
   const baseMessages = agentMsgs.slice();
@@ -4045,8 +4107,8 @@ async function sendAgent(guideAction = null) {
   };
   if (selection) body.selection = selection;
   if (activeAgentSkillIds.size) body.skill_ids = [...activeAgentSkillIds];
-  if (documents.length) body.documents = documents;
   try {
+    if (pendingAgentDocuments.length) body.documents = await agentDocumentPayload();
     const r = await streamAgent(body, updateAgentReplyStream);
     pendingAgentDocuments = [];
     renderAgentDocuments();
@@ -4055,6 +4117,7 @@ async function sendAgent(guideAction = null) {
     scheduleAgentReplyRender();
     await applyAgentResult(r, selection, baseMessages);
   } catch (e) {
+    pendingAgentDocuments.forEach(doc => { doc.refreshAt = 0; });
     agentMsgs.push({ role: "assistant", content: "出错：" + e.message });
   } finally {
     agentBusy = false;
@@ -4356,6 +4419,7 @@ async function transcribeAgentAudio(blob) {
 }
 async function sendAgentAudio(blob) {
   if (agentBusy) return;
+  if ($("agentDocumentBtn").disabled) { showToast("请等附件解析完成再发送", "err"); return; }
   const btn = $("agentMicBtn"), el = $("agentInput");
   let selection = agentSelection;
   const conversationMode = agentConversationMode;
@@ -4383,7 +4447,7 @@ async function sendAgentAudio(blob) {
       session_id: currentAgentSessionId, conversation_mode: conversationMode,
       ...(activeAgentSkillIds.size ? { skill_ids: [...activeAgentSkillIds] } : {}),
       ...(pendingAgentDocuments.length ? {
-        documents: pendingAgentDocuments.map(({ name, text, document_id }) => ({ name, text, document_id })),
+        documents: await agentDocumentPayload(),
       } : {}),
     };
     const result = await streamAgent(body, updateAgentReplyStream, "/api/agent/audio/stream");
@@ -4395,6 +4459,7 @@ async function sendAgentAudio(blob) {
     setVoiceTrace("语音已发送", `${result.voice?.route || "当前 Agent 模型"} · ${result.voice?.model || ""}`, "ok");
     await applyAgentResult(result, selection, baseMessages);
   } catch (e) {
+    pendingAgentDocuments.forEach(doc => { doc.refreshAt = 0; });
     agentMsgs.push({ role: "assistant", content: "语音直发失败：" + e.message, temporary: conversationMode === "temporary" });
     setVoiceTrace("出错", "直发链路：" + e.message, "err");
     showToast("语音直发失败：" + e.message, "err");
@@ -6055,7 +6120,7 @@ async function loadAgentContext() {
       session_id: currentAgentSessionId, use_history: agentConversationMode === "standard",
       selection: agentSelection,
       skill_ids: activeAgentSkillIds.size ? [...activeAgentSkillIds] : [], text: $("agentInput")?.value || "",
-      documents: pendingAgentDocuments.map(({ name, text, document_id }) => ({ name, text, document_id })),
+      documents: await agentDocumentPayload(),
     }});
     renderAgentContext(data);
   } catch (e) { $("contextMeta").textContent = e.message; }

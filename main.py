@@ -2922,26 +2922,43 @@ async def extract_agent_document(request: Request):
     if not filename:
         raise HTTPException(400, "附件文件名无效")
     if filename.lower().endswith('.docx') and request.headers.get('X-Work-Id'):
+        limit = max(1000, int(config.AGENT_DOCUMENT_MAX_CHARS))
+        reference = {}
         try:
             wid = int(request.headers['X-Work-Id'])
-            imported = await asyncio.to_thread(document_imports.import_word, filename, data, uid, wid)
+            if request.headers.get('X-Document-Use') == 'archive':
+                imported = await asyncio.to_thread(document_imports.import_word, filename, data, uid, wid)
+                reference['document_id'] = imported['id']
+            else:
+                imported, token = await asyncio.to_thread(document_imports.prepare_word, filename, data, uid, wid, limit)
+                if token:
+                    reference.update(attachment_token=token, expires_in=document_imports.PENDING_SECONDS)
         except (ValueError, zipfile.BadZipFile, KeyError) as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(422, '无法读取 Word：' + _provider_error(exc, 160)) from exc
         text = imported['text']
-        limit = max(1000, int(config.AGENT_DOCUMENT_MAX_CHARS))
         return {'name': filename, 'type': 'docx', 'text': text[:limit], 'chars': min(len(text), limit),
-                'original_chars': len(text), 'truncated': len(text) > limit, 'document_id': imported['id'],
+                'original_chars': len(text), 'truncated': len(text) > limit, **reference,
                 'images': imported['images'], 'warnings': imported['warnings']}
     if filename.lower().endswith('.docx'):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 if any(name.startswith('word/media/') and not name.endswith('/') for name in archive.namelist()):
-                    raise HTTPException(400, '此 Word 含图片，请先选择作品再上传，以保存图片及归属')
+                    raise HTTPException(400, '此 Word 含图片，请先选择作品再上传')
         except zipfile.BadZipFile:
             pass
     return await asyncio.to_thread(_extract_agent_document, filename, data)
+
+
+@app.post("/api/agent/documents/discard")
+async def discard_agent_document(request: Request):
+    uid = _auth(request)
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get('attachment_token'), str):
+        raise HTTPException(400, '附件凭据无效')
+    document_imports.pending_word(body['attachment_token'], uid, _optional_body_int(body, 'work_id'), take=True)
+    return {'ok': True}
 
 
 # ---------- 拆书引擎：切章预览、逐章分析、暂停续跑 ----------
@@ -4650,7 +4667,7 @@ def _agent_selection_system(uid, cid, selection):
     return {"role": "system", "content": "\n\n".join(parts)}
 
 
-def _agent_documents_system(documents, uid=None, work_id=None):
+def _agent_documents_system(documents, uid=None, work_id=None, cfg=None):
     """Validate user-provided current-turn documents and isolate them from instructions."""
     if documents is None:
         return None
@@ -4681,6 +4698,25 @@ def _agent_documents_system(documents, uid=None, work_id=None):
             raise HTTPException(413, "本轮附件总文字过长，请减少附件或分轮发送")
         image_context = ''
         document_id = item.get('document_id')
+        token = item.get('attachment_token')
+        if token is not None:
+            if not isinstance(token, str) or not work_id or document_id is not None:
+                raise HTTPException(400, '本轮附件凭据无效')
+            # Pi may rebuild the prompt after compaction. Only the running turn
+            # owns the claimed bytes. Context inspection never consumes them.
+            words = cfg.setdefault('temporary_words', {}) if cfg is not None else {}
+            if token not in words:
+                word = document_imports.pending_word(token, uid, work_id, take=cfg is not None)
+                if not word:
+                    raise HTTPException(410, '本轮附件已失效或不属于当前作品，请重新添加')
+                words[token] = word
+            word = words[token]
+            image_context = (
+                f"\n[本轮临时文档编号] {word['id']}，全文 {len(word['text'])} 字。"
+                "仅本轮可用，可用 read_imported_document 分页、inspect_resource_image 按负数编号查看图片。"
+                "不可绑定、复制图片或直接导入章节，如需归档请作者先选择「保存图文」。\n"
+                + json.dumps({'images': word['images'], 'warnings': word['warnings']}, ensure_ascii=False)
+            )
         if document_id is not None:
             if not isinstance(document_id, int) or isinstance(document_id, bool) or uid is None or work_id is None:
                 raise HTTPException(400, '导入文档编号无效')
@@ -6074,6 +6110,12 @@ def _tool_visual_asset(uid, cid, cfg, args, action):
         if action in {'inspect', 'bind', 'copy'}:
             if not isinstance(image_id, int) or isinstance(image_id, bool):
                 raise visual_assets.VisualAssetError('图片编号无效')
+            if image_id < 0 and action == 'inspect':
+                for word in cfg.get('temporary_words', {}).values():
+                    if image_id in word['blobs']:
+                        return {'summary': '已查看本轮临时图片',
+                                '_pi_images': [visual_assets.image_preview(word['blobs'][image_id])]}
+                raise visual_assets.VisualAssetError('本轮附件中没有该图片')
             image = visual_assets.get_image(image_id, uid)
             if not image or image['work_id'] != wid:
                 raise visual_assets.VisualAssetError('图片不属于当前作品')
@@ -6096,7 +6138,10 @@ def _tool_read_imported_document(uid, cid, cfg, args):
     wid = _tool_work_id(uid, cid, cfg)
     if not wid:
         return _agent_err('请先选择作品')
-    document = visual_assets.get_document(document_id, uid, wid)
+    if document_id < 0:
+        document = next((doc for doc in cfg.get('temporary_words', {}).values() if doc['id'] == document_id), None)
+    else:
+        document = visual_assets.get_document(document_id, uid, wid)
     if not document:
         return _agent_err('文档不存在或不属于当前作品')
     offset, limit = args.get('offset', 0), args.get('limit', 30000)
@@ -6336,7 +6381,7 @@ def _pi_system_prompt(uid, cid, selection, skill_ids, runtime_system, summary, c
     selection_msg = _agent_selection_system(uid, cid, selection)
     if selection_msg:
         system_messages.append(selection_msg)
-    document_msg = _agent_documents_system(documents, uid, _tool_work_id(uid, cid, cfg))
+    document_msg = _agent_documents_system(documents, uid, _tool_work_id(uid, cid, cfg), cfg)
     if document_msg:
         system_messages.append(document_msg)
     if summary:
@@ -6491,6 +6536,13 @@ def _run_pi_agent(uid, cid, history_text, selection=None, skill_ids=None, model_
         "skillDirs": [config.PI_AGENT_SKILL_DIR] if config.PI_AGENT_SKILL_DIR else [],
     }
     turn_messages = pi_agent.run_turn(request, execute_tool, on_event=on_event)
+    # Pi returns both a text copy and structured details for tool results.
+    # Drop temporary pages before compaction, UI rendering and session storage.
+    for message in turn_messages:
+        if (message.get('role') == 'toolResult' and message.get('toolName') == 'read_imported_document'
+                and (message.get('details') or {}).get('document_id', 0) < 0):
+            message['details'] = {'summary': '已读取本轮临时附件，内容已释放'}
+            message['content'] = [{'type': 'text', 'text': json.dumps(message['details'], ensure_ascii=False)}]
     reply = ""
     for message in reversed(turn_messages):
         if isinstance(message, dict) and message.get("role") == "assistant":
@@ -6614,7 +6666,7 @@ def _run_legacy_agent(uid, cid, history_text, selection=None, skill_ids=None, mo
     selection_msg = _agent_selection_system(uid, cid, selection)
     if selection_msg:
         system_messages.append(selection_msg)
-    document_msg = _agent_documents_system(documents, uid, _tool_work_id(uid, cid, cfg))
+    document_msg = _agent_documents_system(documents, uid, _tool_work_id(uid, cid, cfg), cfg)
     if document_msg:
         system_messages.append(document_msg)
     model_history = list(stored_messages) if use_history else []
@@ -6704,7 +6756,10 @@ def _run_legacy_agent(uid, cid, history_text, selection=None, skill_ids=None, mo
             tm = {"role": "tool", "tool_call_id": tc.id,
                   "content": json.dumps(result, ensure_ascii=False)}
             messages.append(tm)
-            msgs.append(tm)
+            if name == 'read_imported_document' and result.get('document_id', 0) < 0:
+                msgs.append({**tm, 'content': '{"summary":"已读取本轮临时附件，内容已释放"}'})
+            else:
+                msgs.append(tm)
             if tool_images:
                 messages.append({'role': 'user', 'content': [{'type': 'text', 'text': '工具返回的图片预览，仅作当前任务参考。'}] +
                     [{'type': 'image_url', 'image_url': {'url': f"data:{image['mimeType']};base64,{image['data']}"}} for image in tool_images]})

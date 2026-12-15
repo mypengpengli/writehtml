@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 TMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".smoke_tmp", "pi-" + uuid.uuid4().hex[:10])
 os.makedirs(TMP, exist_ok=True)
 os.environ["DB_PATH"] = os.path.join(TMP, "test.db")
+os.environ["ENTITY_IMAGE_STORAGE_DIR"] = os.path.join(TMP, "images")
 os.environ["PI_AGENT_ENABLED"] = "true"
 os.environ["PI_AGENT_TIMEOUT_SECONDS"] = "30"
 os.environ["SIGNUP_CODE"] = ""
@@ -21,6 +23,7 @@ from fastapi.testclient import TestClient
 import db
 import main
 import visual_assets
+from docx import Document
 from PIL import Image
 
 
@@ -74,7 +77,23 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             and any(part.get("type") == "input_audio" for part in message["content"] if isinstance(part, dict))
             for message in payload.get("messages", []) if isinstance(message, dict)
         )
-        if 'VISUAL_IMAGE_PROBE' in prompt_text:
+        if 'TEMP_WORD_PROBE' in prompt_text:
+            done = {item.get('tool_call_id') for item in payload['messages'] if item.get('role') == 'tool'}
+            if 'temp_read' not in done:
+                doc_id = int(re.search(r'\[本轮临时文档编号\] (-\d+)', prompt_text)[1])
+                call = ('temp_read', 'read_imported_document', {'document_id': doc_id})
+            elif 'temp_view' not in done:
+                call = ('temp_view', 'inspect_resource_image', {'image_id': type(self).visual_image_id})
+            else:
+                call = None
+            if call:
+                chunks = [sse_chunk({'role':'assistant','tool_calls':[{
+                    'index':0, 'id':call[0], 'type':'function',
+                    'function':{'name':call[1], 'arguments':json.dumps(call[2])}
+                }]}), sse_chunk({}, 'tool_calls')]
+            else:
+                chunks = [sse_chunk({'role':'assistant','content':'Temporary analysis complete.'}),sse_chunk({},'stop')]
+        elif 'VISUAL_IMAGE_PROBE' in prompt_text:
             has_view = any(message.get('role') == 'tool' and message.get('tool_call_id') == 'visual_inspect' for message in payload.get('messages', []))
             if not has_view:
                 chunks = [sse_chunk({'role':'assistant','tool_calls':[{'index':0,'id':'visual_inspect','type':'function','function':{'name':'inspect_resource_image','arguments':json.dumps({'image_id':type(self).visual_image_id})}}]}),sse_chunk({},'tool_calls')]
@@ -208,6 +227,27 @@ try:
     ok('data:image' not in json.dumps(visual_history) and '_pi_images' not in json.dumps(visual_history)
        and not any(part.get('type')=='image' for message in visual_history['messages'] for part in (message.get('content') or []) if isinstance(part,dict)),
        'Image previews stay out of persisted conversation history')
+    word = Document()
+    word.add_paragraph('TEMPORARY_WORD_SECRET')
+    word.add_picture(io.BytesIO(image_bytes.getvalue()))
+    word_bytes = io.BytesIO()
+    word.save(word_bytes)
+    auth = {'Authorization':'Bearer ' + token}
+    temporary = client.post('/api/agent/documents/extract', content=word_bytes.getvalue(),
+        headers={**auth, 'X-Work-Id':str(work['id']), 'X-File-Name':'temporary.docx'}).json()
+    FakeOpenAI.visual_image_id = temporary['images'][0]['id']
+    temp_chapter = db.create_chapter(work['id'], uid, 'One-turn attachment')
+    temp_response = client.post('/api/agent', headers=auth, json={
+        'text':'TEMP_WORD_PROBE', 'chapter_id':temp_chapter['id'],
+        'documents':[{key:temporary[key] for key in ('name','text','attachment_token')}]})
+    ok(temp_response.status_code == 200 and temp_response.json()['reply'] == 'Temporary analysis complete.',
+       'Pi reads temporary Word text and image tools in one turn')
+    tools = [msg for msg in FakeOpenAI.requests[-1]['messages'] if msg['role'] == 'tool']
+    ok('TEMPORARY_WORD_SECRET' in json.dumps(tools) and 'data:image/jpeg;base64,' in json.dumps(FakeOpenAI.requests[-1]),
+       'Temporary Word page and image reach the model')
+    temp_history = db.get_conversation(uid, temp_chapter['id'])
+    ok(not any(value in json.dumps(temp_history) for value in ('TEMPORARY_WORD_SECRET', '"type": "image"', temporary['attachment_token'])),
+       'Temporary Word tool results and credentials stay out of Pi history')
     stream_chapter = db.create_chapter(work["id"], uid, "Streaming Pi chapter")
     stream_status, stream_headers, stream_events = post_stream_events(
         client, "/api/agent/stream",

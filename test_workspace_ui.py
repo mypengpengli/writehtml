@@ -45,6 +45,13 @@ def check_word_uploads(browser, base, output):
         page.locator('#agentDocumentBtn').click()
     chooser.value.set_files(large)
     expect(page.locator('.agent-document-chip')).to_contain_text('2 图', timeout=30000)
+    expect(page.locator('.agent-document-chip')).to_contain_text('仅本轮')
+    assert page.evaluate("!!pendingAgentDocuments[0].attachment_token && !pendingAgentDocuments[0].document_id")
+    with db.get_conn() as connection:
+        assert not connection.execute("SELECT 1 FROM document_imports WHERE name='large.docx'").fetchone()
+    with page.expect_response('**/api/agent/documents/discard') as discarded:
+        page.locator('.agent-document-chip [title="移除附件"]').click()
+    assert discarded.value.ok
     expect(page.locator('#agentUploadStatus')).to_be_empty()
     page.evaluate('openMaterialHub()')
     page.locator('#materialDocumentFile').set_input_files(large)
@@ -202,6 +209,7 @@ word.add_paragraph('潮汐规则示意图')
 word.add_picture(io.BytesIO(picture.getvalue()))
 word.save(output / 'visual-import.docx')
 os.environ.update(DB_PATH=str(output / 'test.db'), WRITEHTML_ADMIN_PASSWORD='UiTestPass123!',
+                  ENTITY_IMAGE_STORAGE_DIR=str(output / 'images'),
                   INSPIRATION_WORKER_ENABLED='false', PYTHONUTF8='1')
 import db
 
@@ -357,6 +365,9 @@ try:
         page.screenshot(path=str(output / 'resource-tree-1440.png'), animations='disabled')
         page.locator('#agentDocumentFiles').set_input_files(str(output / 'visual-import.docx'))
         expect(page.locator('.agent-document-chip')).to_contain_text('2 图')
+        expect(page.locator('.agent-document-chip')).to_contain_text('仅本轮')
+        page.locator('.agent-document-chip').get_by_role('button', name='保存图文', exact=True).click()
+        expect(page.locator('.agent-document-chip')).to_contain_text('已保存')
         page.locator('.agent-document-chip').get_by_role('button', name='查看图片', exact=True).click()
         expect(page.locator('#resourceImageGrid .resource-image-tile')).to_have_count(2)
         with db.get_conn() as connection:

@@ -3,6 +3,10 @@ import hashlib
 import io
 import json
 import os
+import re
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import zipfile
@@ -49,14 +53,59 @@ table=document.add_table(rows=1,cols=2);table.cell(0,0).text='道具';table.cell
 document.add_heading('第1章 雨夜',level=1);document.add_paragraph('林晚带着钥匙走进雾港。这是已经写好的正文。')
 document.add_heading('第2章 灯塔',level=1);document.add_paragraph('她在灯塔遇见沈舟。')
 data=io.BytesIO();document.save(data);word=data.getvalue()
-response=client.post('/api/agent/documents/extract',content=word,
-    headers={**headers,'X-Work-Id':str(wid),'X-File-Name':'test.docx'})
+upload_headers = {**headers,'X-Work-Id':str(wid),'X-File-Name':'test.docx'}
+def attach():
+    result = client.post('/api/agent/documents/extract',content=word,headers=upload_headers)
+    assert result.status_code == 200, result.text
+    return result.json()
+
+temporary = attach()
+key = temporary['attachment_token']
+assert 'document_id' not in temporary and len(temporary['images']) == 2
+assert 'data' not in temporary['images'][0] and 'blobs' not in temporary
+assert not document_imports.pending_word(key, other_uid, wid, take=True)
+assert not document_imports.pending_word(key, uid, other_work, take=True)
+assert '本轮临时文档编号' in main._agent_documents_system([temporary], uid, wid)['content']
+assert document_imports.pending_word(key, uid, wid)
+
+def fake_chat(messages, tools, **kwargs):
+    if messages[-1]['role'] == 'tool':
+        assert '古铜钥匙' in json.loads(messages[-1]['content'])['text']
+        return SimpleNamespace(content='分析完毕', tool_calls=None)
+    doc_id = int(re.search(r'\[本轮临时文档编号\] (-\d+)', str(messages))[1])
+    fn = SimpleNamespace(name='read_imported_document', arguments=json.dumps({'document_id':doc_id}))
+    return SimpleNamespace(content=None, tool_calls=[SimpleNamespace(id='read', function=fn)])
+
+with patch.object(main.llm,'agent_chat',fake_chat), patch.object(main.config,'LLM_API_KEY','offline'):
+    answer = main._run_legacy_agent(uid, None, '分析附件', work_id=wid, documents=[temporary])
+assert answer['reply'] == '分析完毕'
+history = db.get_conversation(uid, None, work_id=wid, session_id=answer['session_id'])
+assert '古铜钥匙' not in json.dumps(history, ensure_ascii=False) and key not in str(history)
+assert not document_imports.pending_word(key, uid, wid)
+assert not main._tool_visual_asset(uid,None,{'work_id':wid},{'image_id':temporary['images'][0]['id']},'inspect').get('_pi_images')
+key = attach()['attachment_token']
+assert client.post('/api/agent/documents/discard',headers=headers,json={'attachment_token':key,'work_id':wid}).status_code == 200
+assert not document_imports.pending_word(key, uid, wid)
+with patch.object(document_imports, 'PENDING_SECONDS', 0.05):
+    key = attach()['attachment_token']
+    for _ in range(100):
+        if key not in document_imports._pending:
+            break
+        time.sleep(0.01)
+    assert key not in document_imports._pending
+with db.get_conn() as conn:
+    assert not conn.execute("SELECT 1 FROM document_imports").fetchone()
+    assert not conn.execute("SELECT 1 FROM resource_images").fetchone()
+assert not any(p.is_file() for p in (root/'images').rglob('*'))
+
+archive_headers = {**upload_headers,'X-Document-Use':'archive'}
+response=client.post('/api/agent/documents/extract',content=word,headers=archive_headers)
 assert response.status_code==200,response.text
 imported=response.json();doc_id=imported['document_id'];images=imported['images']
 assert len(images)==2 and all(not image['target_type'] for image in images)
 assert '林晚' in next(image['source_context'] for image in images if image['source_index']==1)
 assert imported['text'].index('古铜钥匙') < imported['text'].index('第1章')
-repeat=client.post('/api/agent/documents/extract',content=word,headers={**headers,'X-Work-Id':str(wid),'X-File-Name':'test.docx'}).json()
+repeat=client.post('/api/agent/documents/extract',content=word,headers=archive_headers).json()
 assert repeat['document_id']==doc_id and {i['id'] for i in repeat['images']}=={i['id'] for i in images}
 assert client.post('/api/agent/documents/extract',content=word,headers={**headers,'X-File-Name':'test.docx'}).status_code==400
 header_doc=Document();header_doc.add_paragraph('组织标识参考')
@@ -71,7 +120,7 @@ document_imports.parse_word=concurrent_parse
 before_files=len(list((root/'images').rglob('*.png')))
 try:
     with ThreadPoolExecutor(max_workers=2) as pool:
-        duplicates=list(pool.map(lambda _: client.post('/api/agent/documents/extract',content=header_buffer.getvalue(),headers={**headers,'X-Work-Id':str(other_work),'X-File-Name':'header.docx'}),range(2)))
+        duplicates=list(pool.map(lambda _: client.post('/api/agent/documents/extract',content=header_buffer.getvalue(),headers={**archive_headers,'X-Work-Id':str(other_work),'X-File-Name':'header.docx'}),range(2)))
 finally:
     document_imports.parse_word=original_parse
 assert all(result.status_code==200 for result in duplicates)
