@@ -6,8 +6,8 @@
   <title>写作</title>
   <style>html,body{margin:0;height:100%}.hidden{display:none!important}</style>
   <!-- 入口 HTML 不缓存，资源 URL 带版本号，避免发布后新 DOM 误用浏览器中的旧 CSS/JS。 -->
-  <link rel="stylesheet" href="style.css?v=studio-20261215-2">
-  <link rel="stylesheet" href="workspace.css?v=studio-20261215-2">
+  <link rel="stylesheet" href="style.css?v=studio-20261219-2">
+  <link rel="stylesheet" href="workspace.css?v=studio-20261219-2">
   <style>
     /* 资源更新中的故障保护：旧样式短暂命中缓存时，工作台也绝不能参与主布局。 */
     #storyDrawer { position: fixed; z-index: 46; top: 0; right: 0; width: min(520px, calc(100vw - 280px)); height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); transform: translateX(104%); }
@@ -207,24 +207,44 @@
 
     <section id="productionWorkspace" class="production-workspace" aria-label="创作画布">
       <header class="production-head">
-        <button class="ic canvas-back" data-ic="chevL" data-label="正文" onclick="closeProductionCanvas()" title="返回正文编辑器"></button>
-        <div class="production-view-switch" role="group" aria-label="画布视图">
-          <button id="productionCanonBtn" class="active" onclick="setProductionSection('canon')" data-ic="book" data-label="世界设定"></button>
-          <button id="productionPlanBtn" onclick="setProductionSection('plan')" data-ic="nodes" data-label="剧情规划"></button>
-          <button id="productionStateBtn" onclick="setProductionSection('state')" data-ic="check" data-label="章节状态"></button>
-        </div>
-        <div class="canvas-context">
-          <select id="productionPlanLocate" class="hidden" onchange="locateStoryPlanChapter(this.value)" aria-label="定位规划章节"></select>
-          <select id="productionChapterSelect" class="hidden" onchange="changeProductionChapter(this.value)" aria-label="选择画布章节"></select>
-          <button id="writingGuideFlow" class="hidden" aria-expanded="false" aria-controls="canvasProgress" onclick="toggleCanvasProgress()">创作进度</button>
-        </div>
-        <span id="productionSaveStatus" class="production-save-status" role="status"></span>
-        <div class="production-head-actions">
+        <div class="production-head-left">
+          <button class="ic canvas-back" data-ic="chevL" data-label="正文" onclick="closeProductionCanvas()" title="返回正文编辑器"></button>
           <button id="productionResourcesToggle" class="production-resource-toggle" data-ic="panel" data-label="展开目录" onclick="toggleProductionResources()" title="设定资源库" aria-controls="productionResources" aria-expanded="true" aria-label="收起资源目录"></button>
-          <button class="ic" data-ic="download" onclick="downloadCreativePackage()" title="导出创作素材包"></button>
-          <button id="productionAnalyzeBtn" data-ic="sparkles" data-label="AI 分析本章" title="AI 分析本章" onclick="analyzeProductionChapter()"></button>
-          <button class="ic" data-ic="bot" onclick="openProductionAI()" title="打开 AI 助手"></button>
-          <button class="ic" data-ic="settings" onclick="toggleProductionSettings()" title="画布设置"></button>
+          <div class="production-view-switch" role="group" aria-label="画布视图">
+            <button id="productionCanonBtn" class="active" onclick="setProductionSection('canon')" data-ic="book" data-label="世界设定" title="世界设定（Alt+1）"></button>
+            <button id="productionPlanBtn" onclick="setProductionSection('plan')" data-ic="nodes" data-label="剧情规划" title="剧情规划（Alt+2）"></button>
+            <button id="productionStateBtn" onclick="setProductionSection('state')" data-ic="check" data-label="章节状态" title="章节状态（Alt+3）"></button>
+          </div>
+          <select id="productionMobileView" class="production-mobile-view" aria-label="切换画布视图" onchange="setProductionSection(this.value)">
+            <option value="canon">世界设定</option>
+            <option value="plan">剧情规划</option>
+            <option value="state">章节状态</option>
+          </select>
+        </div>
+        <div class="production-head-center">
+          <div class="production-chapter-stepper" role="group" aria-label="章节切换">
+            <button id="productionPrevChapterBtn" class="ic" data-ic="chevL" onclick="stepProductionChapter(-1)" title="上一章（Alt+[）" aria-label="上一章"></button>
+            <select id="productionChapterSelect" onchange="handleProductionChapterSelect(this.value)" aria-label="选择画布章节"></select>
+            <button id="productionNextChapterBtn" class="ic" data-ic="chevR" onclick="stepProductionChapter(1)" title="下一章（Alt+]）" aria-label="下一章"></button>
+          </div>
+        </div>
+        <div class="production-head-right">
+          <span id="productionSaveStatus" class="production-save-status" role="status"></span>
+          <button id="productionAiBtn" class="production-ai-btn" data-ic="bot" data-label="AI 助手" onclick="openProductionAI()" title="打开 AI 助手"></button>
+          <details id="productionMoreMenu" class="production-more-menu">
+            <summary class="ic" data-ic="more" aria-label="画布更多操作" title="更多画布操作"></summary>
+            <div class="production-more-list">
+              <button class="production-more-mobile-dir" onclick="toggleProductionResources();closeProductionMoreMenu()" title="设定资源库">展开 / 收起目录</button>
+              <button id="writingGuideFlow" class="hidden" aria-expanded="false" aria-controls="canvasProgress" onclick="toggleCanvasProgress();closeProductionMoreMenu()">创作进度</button>
+              <button id="productionFocusBtn" onclick="toggleCanvasFocus();closeProductionMoreMenu()" data-shortcut="\">专注画布（收起两侧）</button>
+              <button onclick="downloadCreativePackage();closeProductionMoreMenu()" title="导出创作素材包">导出创作素材包</button>
+              <button onclick="openResourceImageGallery();closeProductionMoreMenu()">全书图库与待归类图片</button>
+              <button onclick="toggleProductionSettings();closeProductionMoreMenu()" title="画布设置">画布设置</button>
+              <button onclick="editProductionCustomFields();closeProductionMoreMenu()">自定义字段</button>
+              <div class="menu-sep"></div>
+              <button onclick="openShortcutHelp();closeProductionMoreMenu()" data-shortcut="?">键盘快捷键</button>
+            </div>
+          </details>
         </div>
       </header>
       <div id="canvasProgress" class="writing-guide-flow hidden" aria-label="创作进度"></div>
@@ -257,13 +277,14 @@
               <button class="ic" data-ic="x" onclick="toggleProductionResources(false)" title="收起规划结构"></button>
             </span>
           </div>
-          <label class="production-resource-search"><span data-ic="search"></span><input id="storyPlanSearch" placeholder="搜索标题、目标或正文计划" oninput="renderStoryPlan()"></label>
           <div id="storyPlanTree" class="story-plan-tree"></div>
         </aside>
 
         <main class="production-stage-shell">
+          <button id="canvasFocusExitBtn" class="canvas-focus-exit hidden" onclick="toggleCanvasFocus(false)" title="恢复左右栏（\）">退出专注（\）</button>
           <div id="productionLoading" class="production-loading hidden"><span class="spinner"></span><span>正在读取画布</span></div>
           <div id="productionOverview" class="production-overview"></div>
+          <div id="worldBatchBar" class="canvas-batch-bar hidden" role="region" aria-label="批量操作设定"></div>
           <div id="productionCanvasViewport" class="production-canvas-viewport hidden">
             <div id="chapterPlanSummary" class="chapter-plan-summary"></div>
             <div id="productionCanvas" class="production-canvas"></div>
@@ -276,21 +297,32 @@
           </div>
           <div id="storyPlanWorkspace" class="story-plan-workspace hidden">
             <div class="story-plan-toolbar">
-              <select id="storyPlanFilterSelect" aria-label="筛选剧情规划" onchange="setStoryPlanFilter(this.value)"></select>
-              <span id="storyPlanHealth" class="plan-health-summary"></span>
-              <span>
-                <span class="story-plan-view-switch" role="group" aria-label="规划视图"><button id="storyPlanRouteBtn" class="active" onclick="setStoryPlanView('route')">路线</button><button id="storyPlanCardBtn" onclick="setStoryPlanView('cards')">卡片</button></span>
+              <div class="story-plan-toolbar-left">
+                <label class="story-plan-inline-search"><span data-ic="search"></span><input id="storyPlanSearch" type="search" placeholder="搜索标题、目标或计划…" oninput="renderStoryPlan()"></label>
+                <select id="storyPlanFilterSelect" aria-label="筛选剧情规划" onchange="setStoryPlanFilter(this.value)"></select>
+                <span id="storyPlanHealth" class="plan-health-summary"></span>
+              </div>
+              <span class="story-plan-toolbar-right">
+                <span id="storyPlanViewSwitch" class="story-plan-view-switch" role="group" aria-label="规划视图"><button id="storyPlanRouteBtn" class="active" onclick="setStoryPlanView('route')">路线</button><button id="storyPlanCardBtn" onclick="setStoryPlanView('cards')">卡片</button><button id="storyPlanSandboxBtn" onclick="setStoryPlanView('sandbox')">推演</button></span>
+                <button id="storyPlanBatchBtn" onclick="toggleStoryPlanBatch()" title="批量选择规划">批量</button>
                 <button id="storyPlanArchiveBtn" onclick="toggleStoryPlanArchive()" data-ic="archive" data-label="废案"></button>
                 <select id="storyPlanNewType" class="story-plan-new-type" aria-label="新建规划类型" onchange="if(this.value){newStoryPlanNode(null,this.value);this.value=''}"><option value="">＋ 新建</option><option value="book">总纲</option><option value="volume">卷纲</option><option value="arc">阶段</option><option value="chapter">章节计划</option><option value="subplot">支线</option><option value="foreshadow">伏笔</option><option value="scene">场景计划</option></select>
-                <button onclick="openOutlineSandbox()" data-ic="nodes" data-label="剧情推演"></button>
               </span>
             </div>
             <div id="storyPlanBoard" class="story-plan-board"></div>
+            <div id="storyPlanSandboxHost" class="story-plan-sandbox-host hidden"></div>
+            <div id="storyPlanBatchBar" class="canvas-batch-bar hidden" role="region" aria-label="批量操作规划"></div>
           </div>
         </main>
 
         <aside id="productionInspector" class="production-inspector" aria-label="画布对象详情">
+          <div class="canvas-rail-tabs" role="tablist" aria-label="右侧面板切换">
+            <button class="canvas-rail-tab active" data-rail-tab="inspector" role="tab" aria-selected="true" onclick="setCanvasRightTab('inspector')">详情</button>
+            <button class="canvas-rail-tab" data-rail-tab="ai" role="tab" aria-selected="false" onclick="setCanvasRightTab('ai')">AI 助手</button>
+            <button class="ic canvas-rail-split-btn" data-ic="panel" onclick="toggleCanvasRailSplit()" title="宽屏并排显示详情与 AI" aria-label="宽屏并排显示"></button>
+          </div>
           <div class="production-pane-head">
+            <button id="productionInspectorBackBtn" class="ic hidden" data-ic="chevL" onclick="navigateCanvasHistoryBack()" title="返回上一个对象（Alt+←）" aria-label="返回上一个对象"></button>
             <div><b id="productionInspectorTitle">详情</b><small id="productionInspectorMeta"></small></div>
             <span class="production-pane-head-actions">
               <button id="productionInspectorDeleteBtn" class="ic danger-lite hidden" data-ic="trash" onclick="deleteProductionSelection()" title="删除当前对象"></button>
@@ -308,6 +340,11 @@
     <div class="ai-backdrop" onclick="toggleAISide()"></div>
     <aside id="aiSide" class="ai-side">
       <div id="aiResizer" class="ai-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整 AI 助手宽度" title="拖动调整宽度（双击恢复默认）"></div>
+      <div class="canvas-rail-tabs" role="tablist" aria-label="右侧面板切换">
+        <button class="canvas-rail-tab" data-rail-tab="inspector" role="tab" aria-selected="false" onclick="setCanvasRightTab('inspector')">详情</button>
+        <button class="canvas-rail-tab active" data-rail-tab="ai" role="tab" aria-selected="true" onclick="setCanvasRightTab('ai')">AI 助手</button>
+        <button class="ic canvas-rail-split-btn" data-ic="panel" onclick="toggleCanvasRailSplit()" title="宽屏并排显示详情与 AI" aria-label="宽屏并排显示"></button>
+      </div>
       <div class="ai-head">
         <span class="ai-head-brand">
           <span data-ic="bot" data-label="AI 助手"></span>
@@ -315,8 +352,17 @@
         </span>
         <span class="ai-head-tools">
           <button class="ic ai-skill-btn" id="aiSkillPickerBtn" data-ic="sparkles" onclick="openSkillPicker()" title="选择本轮 AI Skill"></button>
-          <button class="ic" data-ic="eye" onclick="openStoryDrawer('context')" title="查看本回合上下文"></button>
-          <button class="ic" id="aiTtsBtn" data-ic="mute" onclick="toggleAiTts()" title="自动朗读"></button>
+          <details id="aiMoreMenu" class="ai-more-menu">
+            <summary class="ic" data-ic="more" aria-label="更多 AI 助手操作" title="更多 AI 操作"></summary>
+            <div class="ai-more-list">
+              <button onclick="openStoryDrawer('context');closeAiMoreMenu()">查看本回合上下文</button>
+              <button id="aiTtsBtn" onclick="toggleAiTts();closeAiMoreMenu()" title="自动朗读">自动朗读</button>
+              <button onclick="newAgentSession();closeAiMoreMenu()" title="新建会话">新建会话</button>
+              <button onclick="openAgentSessions();closeAiMoreMenu()" title="管理全部会话">管理全部会话</button>
+              <div class="menu-sep"></div>
+              <button onclick="openSettings();closeAiMoreMenu()" title="模型与联网设置">模型与联网设置</button>
+            </div>
+          </details>
           <button class="ic" data-ic="x" onclick="toggleAISide()" title="收起"></button>
         </span>
       </div>
@@ -325,9 +371,6 @@
         <select id="agentSessionSwitch" onchange="switchAgentSession(this.value)" aria-label="切换 AI 会话" title="切换当前范围的 AI 会话">
           <option value="">新会话</option>
         </select>
-        <button class="ic" data-ic="plus" onclick="newAgentSession()" title="新建会话"></button>
-        <button class="ic" data-ic="clock" onclick="openAgentSessions()" title="管理全部会话"></button>
-        <button class="ic" data-ic="settings" onclick="openSettings()" title="模型与联网设置"></button>
       </div>
       <button id="agentSummaryBar" class="agent-summary-bar hidden" onclick="openAgentSessions()" title="查看已压缩的早期对话摘要">
         <span data-ic="archive"></span><span>早期对话已压缩</span><span data-ic="chevR"></span>
@@ -764,28 +807,32 @@
             </div>
           </div>
           <div id="sandboxNodeInspector" class="sandbox-node-form hidden">
-            <div class="sandbox-panel-title"><b>节点详情</b><span id="sandboxNodeBadge"></span></div>
-            <label>标题<input id="sandboxNodeTitle" maxlength="160" oninput="updateSelectedSandboxNode()"></label>
-            <label>这里会发生什么<textarea id="sandboxNodeSummary" rows="6" maxlength="4000" oninput="updateSelectedSandboxNode()" placeholder="写清事件、冲突、选择和预期结果"></textarea></label>
-            <section id="sandboxAiSection" class="sandbox-ai-section">
-              <div class="sandbox-ai-title"><b>AI 推演</b><small>生成候选，不改正文</small></div>
-              <label>本次要求<textarea id="sandboxAiInstruction" rows="3" maxlength="1000" placeholder="例如：三条路线都不要让反派立刻现身；至少一条路线制造朋友之间的误会"></textarea></label>
-              <button id="sandboxAiBtn" data-ic="sparkles" data-label="生成 3 条候选路线" onclick="expandSandboxNode()"></button>
-              <div id="sandboxCandidates" class="sandbox-candidates"></div>
-            </section>
-            <label>层级<select id="sandboxNodeKind" onchange="updateSelectedSandboxNode()"><option value="volume">卷</option><option value="chapter">章</option><option value="plot">情节点</option><option value="choice">选择</option><option value="ending">结局</option></select></label>
-            <label>走向<select id="sandboxNodeDirection" onchange="updateSelectedSandboxNode()"><option value="">未指定</option><option value="推进">推进 · 绿色</option><option value="发散">发散 · 橙色</option><option value="收束">收束 · 青色</option><option value="主线">主线 · 蓝色</option></select></label>
-            <label>推演时点<select id="sandboxNodeContextChapter" onchange="updateSelectedSandboxNode()"></select></label>
-            <label>涉及角色<input id="sandboxNodeCharacters" maxlength="1000" oninput="updateSelectedSandboxNode()" placeholder="林晚、顾川"></label>
-            <div class="set-actions sandbox-node-actions">
-              <button id="sandboxOpenChapterBtn" class="ic" onclick="openSandboxChapter()">打开章节</button>
-              <button id="sandboxOpenPlanBtn" class="ic hidden" onclick="openSandboxPlan()">打开规划</button>
-              <div class="sandbox-adopt-group">
-                <select id="sandboxAdoptMode" aria-label="采纳方式" onchange="syncSandboxAdoptButton()"><option value="plan">采纳为规划</option><option value="plan_chapter">规划并新建章节</option><option value="update_plan">更新已关联规划</option></select>
-                <button id="sandboxAdoptBtn" class="btn-primary" onclick="adoptSandboxNode()">采纳</button>
+            <div class="sandbox-inspector-scroll">
+              <div class="sandbox-panel-title"><b>节点详情</b><span id="sandboxNodeBadge"></span></div>
+              <label>标题<input id="sandboxNodeTitle" maxlength="160" oninput="updateSelectedSandboxNode()"></label>
+              <label>这里会发生什么<textarea id="sandboxNodeSummary" rows="5" maxlength="4000" oninput="updateSelectedSandboxNode()" placeholder="写清事件、冲突、选择和预期结果"></textarea></label>
+              <section id="sandboxAiSection" class="sandbox-ai-section">
+                <div class="sandbox-ai-title"><b>AI 推演</b><small>生成候选，不改正文</small></div>
+                <label>本次要求<textarea id="sandboxAiInstruction" rows="3" maxlength="1000" placeholder="例如：三条路线都不要让反派立刻现身；至少一条路线制造朋友之间的误会"></textarea></label>
+                <button id="sandboxAiBtn" data-ic="sparkles" data-label="生成 3 条候选路线" onclick="expandSandboxNode()"></button>
+                <div id="sandboxCandidates" class="sandbox-candidates"></div>
+              </section>
+              <label>层级<select id="sandboxNodeKind" onchange="updateSelectedSandboxNode()"><option value="volume">卷</option><option value="chapter">章</option><option value="plot">情节点</option><option value="choice">选择</option><option value="ending">结局</option></select></label>
+              <label>走向<select id="sandboxNodeDirection" onchange="updateSelectedSandboxNode()"><option value="">未指定</option><option value="推进">推进 · 绿色</option><option value="发散">发散 · 橙色</option><option value="收束">收束 · 青色</option><option value="主线">主线 · 蓝色</option></select></label>
+              <label>推演时点<select id="sandboxNodeContextChapter" onchange="updateSelectedSandboxNode()"></select></label>
+              <label>涉及角色<input id="sandboxNodeCharacters" maxlength="1000" oninput="updateSelectedSandboxNode()" placeholder="林晚、顾川"></label>
+            </div>
+            <div class="sandbox-inspector-footer">
+              <div class="set-actions sandbox-node-actions">
+                <div class="sandbox-adopt-group">
+                  <select id="sandboxAdoptMode" aria-label="采纳方式" onchange="syncSandboxAdoptButton()"><option value="plan">采纳为规划</option><option value="plan_chapter">规划并新建章节</option><option value="update_plan">更新已关联规划</option></select>
+                  <button id="sandboxAdoptBtn" class="btn-primary" onclick="adoptSandboxNode()">采纳</button>
+                </div>
+                <button id="sandboxOpenChapterBtn" class="ic" onclick="openSandboxChapter()">打开章节</button>
+                <button id="sandboxOpenPlanBtn" class="ic hidden" onclick="openSandboxPlan()">打开规划</button>
+                <button class="ic" onclick="exportSandboxTree(selectedSandboxNodeId)">导出此分支</button>
+                <button class="ic danger-lite" onclick="deleteSelectedSandboxNode()">删除节点</button>
               </div>
-              <button class="ic" onclick="exportSandboxTree(selectedSandboxNodeId)">导出此分支</button>
-              <button class="ic danger-lite" onclick="deleteSelectedSandboxNode()">删除节点</button>
             </div>
           </div>
         </aside>
@@ -1259,6 +1306,42 @@
       <div id="relationGraphExpanded" class="relation-map expanded"></div>
     </div>
   </div>
+  <div id="shortcutOverlay" class="overlay hidden" onclick="if(event.target===this)closeShortcutHelp()" aria-label="键盘快捷键">
+    <div class="overlay-card shortcut-card">
+      <div class="overlay-head"><span>键盘快捷键</span><button class="ic" data-ic="x" onclick="closeShortcutHelp()" title="关闭快捷键列表"></button></div>
+      <div class="shortcut-body">
+        <section>
+          <h4>创作画布</h4>
+          <dl>
+            <div><dt><kbd>Alt</kbd> + <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>切换世界设定 / 剧情规划 / 章节状态</dd></div>
+            <div><dt><kbd>Alt</kbd> + <kbd>[</kbd> / <kbd>]</kbd></dt><dd>切换上一章 / 下一章</dd></div>
+            <div><dt><kbd>Alt</kbd> + <kbd>←</kbd></dt><dd>返回上一个打开的对象</dd></div>
+            <div><dt><kbd>\</kbd></dt><dd>一键收起 / 恢复左右两栏（专注画布）</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>关闭详情面板或返回正文</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h4>通用与编辑</h4>
+          <dl>
+            <div><dt><kbd>Ctrl/⌘</kbd> + <kbd>K</kbd></dt><dd>快捷搜索操作、章节、人物与规划</dd></div>
+            <div><dt><kbd>Ctrl/⌘</kbd> + <kbd>S</kbd></dt><dd>立即保存当前正文或详情</dd></div>
+            <div><dt><kbd>Ctrl/⌘</kbd> + <kbd>F</kbd></dt><dd>搜索正文、设定或规划</dd></div>
+            <div><dt><kbd>Alt</kbd> + <kbd>A</kbd></dt><dd>开关 AI 助手</dd></div>
+            <div><dt><kbd>Alt</kbd> + <kbd>S</kbd></dt><dd>开关目录侧栏</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>打开此快捷键列表</dd></div>
+          </dl>
+        </section>
+        <section>
+          <h4>剧情推演沙盘与人物流图</h4>
+          <dl>
+            <div><dt><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></dt><dd>沙盘放大 / 缩小 / 适应画布</dd></div>
+            <div><dt><kbd>Ctrl/⌘</kbd> + 滚轮</dt><dd>以光标为中心缩放画布</dd></div>
+            <div><dt>拖动空白处</dt><dd>平移画布</dd></div>
+          </dl>
+        </section>
+      </div>
+    </div>
+  </div>
   <div id="toast"></div>
 
   <!-- 通用询问卡（替代 prompt/confirm） -->
@@ -1276,8 +1359,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=studio-20261215-2"></script>
-  <script src="resource-images.js?v=studio-20261215-2"></script>
-  <script src="workspace-tools.js?v=studio-20261215-2"></script>
+  <script src="app.js?v=studio-20261219-2"></script>
+  <script src="resource-images.js?v=studio-20261219-2"></script>
+  <script src="workspace-tools.js?v=studio-20261219-2"></script>
 </body>
 </html>

@@ -120,8 +120,14 @@ function commandPaletteItems() {
   items.push(
     {group: '快捷', label: '开关 AI 助手', shortcut: 'Alt+A', run: () => toggleAISide()},
     {group: '快捷', label: '开关目录侧栏', shortcut: 'Alt+S', run: () => toggleSidebar()},
+    {group: '快捷', label: '专注画布（收起两侧）', shortcut: '\\', run: async () => { if (!$('app').classList.contains('production-open')) await openProductionCanvas(); toggleCanvasFocus(); }},
+    {group: '快捷', label: '键盘快捷键列表', shortcut: '?', run: () => openShortcutHelp()},
     {group: '快捷', label: '打开本章资料', run: () => openStoryDrawer()},
     {group: '快捷', label: '新建章节', run: () => newChapter(currentWorkId)},
+    {group: '画布', label: '世界设定', shortcut: 'Alt+1', run: async () => { if (!await openProductionCanvas()) return; await setProductionSection('canon'); }},
+    {group: '画布', label: '剧情规划', shortcut: 'Alt+2', run: async () => { if (!await openProductionCanvas()) return; await setProductionSection('plan'); }},
+    {group: '画布', label: '章节状态', shortcut: 'Alt+3', run: async () => { if (!await openProductionCanvas()) return; await setProductionSection('state'); }},
+    {group: '画布', label: '剧情推演沙盘', run: async () => { if (!await openProductionCanvas()) return; await setProductionSection('plan'); await setStoryPlanView('sandbox'); }},
   );
   if (typeof availableModelIds !== 'undefined' && availableModelIds.length > 1) {
     availableModelIds.forEach(modelId => items.push({
@@ -231,7 +237,7 @@ document.addEventListener('keydown', e => {
     setProductionZoomAt(productionZoom * Math.exp(-Math.max(-60, Math.min(60, e.deltaY * (e.deltaMode === 1 ? 20 : 1))) * .002), e.clientX, e.clientY);
   }, {passive:false});
   vp.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || e.pointerType === 'touch' || !usesChapterGraph() || e.target.closest('.production-node, .chapter-plan-summary')) return;
+    if (e.button !== 0 || e.pointerType === 'touch' || !usesChapterGraph() || e.target.closest('.production-node, .chapter-plan-summary, button, details')) return;
     const r = vp.getBoundingClientRect();
     if (e.clientX - r.left >= vp.clientWidth || e.clientY - r.top >= vp.clientHeight) return;
     pan = {id:e.pointerId, x:e.clientX, y:e.clientY, left:vp.scrollLeft, top:vp.scrollTop};
@@ -343,9 +349,12 @@ window.addEventListener('resize', () => {
   workspaceToolsResize = requestAnimationFrame(() => {
     workspaceToolsResize = null;
     if ($('productionCanvasViewport').getClientRects().length) {
-      $('productionCanvasViewport').classList.toggle('show-graph', innerWidth > 700 && $('productionCanvasViewport').dataset.graph === '1');
+      const wasGraph = $('productionCanvasViewport').classList.contains('show-graph');
+      const nowGraph = innerWidth > 700 && $('productionCanvasViewport').dataset.graph === '1';
+      $('productionCanvasViewport').classList.toggle('show-graph', nowGraph);
+      if (wasGraph !== nowGraph) renderProductionCanvas();
       $('productionCanvas').style.zoom = usesChapterGraph() ? productionZoom : 1;
-      updateProductionLinks();
+      requestAnimationFrame(updateProductionLinks);
     }
     for (const id of ['relationMap', 'relationGraphExpanded']) {
       const host = $(id);

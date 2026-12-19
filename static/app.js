@@ -92,14 +92,12 @@ let productionResourceCategory = "all";
 const productionResourceTreeStates = new Map();
 let productionSelected = null;
 let productionAutoClosedResources = false;
-let productionLayoutTimer = null;
-let productionLayoutPending = null;
 let productionInspectorSaveTimer = null;
 let productionInspectorSaving = false;
 let productionZoom = 1;
 let storyPlanNodes = [];
 let storyPlanFilter = "all";
-let storyPlanView = localStorage.getItem("storyPlanView") === "cards" ? "cards" : "route";
+let storyPlanView = ["route", "cards", "sandbox"].includes(localStorage.getItem("storyPlanView")) ? localStorage.getItem("storyPlanView") : "route";
 let storyPlanShowArchive = false;
 let storyPlanLocateChapterId = null;
 let storyPlanChildrenIndex = new Map();
@@ -115,6 +113,23 @@ let inspectorTab = "base";
 let inspectorHistoryRequest = 0;
 let inspectorSaveState = { base: "", state: "" };
 let storyRestoreAI = false;
+let modelHasKey = true;
+let canvasRightTab = "inspector";
+let canvasRailSplit = false;
+let canvasFocusMode = false;
+let canvasFocusPrev = null;
+let canvasNavHistory = [];
+let canvasNavRestoring = false;
+const canvasRailScroll = { inspector: 0, ai: 0 };
+let worldSortBy = localStorage.getItem("worldSortBy") || "category";
+let worldDensity = localStorage.getItem("worldDensity") || "cards";
+let worldBatchMode = false;
+const worldBatchSelected = new Set();
+let storyPlanBatchMode = false;
+const storyPlanBatchSelected = new Set();
+let storyPlanDragId = null;
+let sandboxMountedIn = "overlay";
+let hoveredSandboxNodeId = null;
 
 class SerialSaveQueue {
   constructor() { this.tail = Promise.resolve(); this.pending = 0; }
@@ -128,7 +143,6 @@ class SerialSaveQueue {
 }
 const productionSaveQueue = new SerialSaveQueue();
 const plotStateSaveQueue = new SerialSaveQueue();
-const productionLayoutSaveQueue = new SerialSaveQueue();
 
 /* ---------- 图标（内联 SVG，Lucide 风格 24×24 描边） ---------- */
 const _W = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
@@ -200,12 +214,31 @@ function applyIcons() {
 /* ---------- 交互层：toast / 询问卡 / 忙碌态（替代原生 alert·prompt·confirm） ---------- */
 function showToast(msg, type) {
   const host = $("toast"); if (!host) return;
+  const key = `${type || ""}:${msg}`;
+  const existing = [...host.children].find(el => el.dataset.toastKey === key);
+  if (existing) {
+    clearTimeout(existing._hideTimer);
+    clearTimeout(existing._removeTimer);
+    existing.classList.add("show");
+    existing.classList.remove("toast-pulse");
+    void existing.offsetWidth;
+    existing.classList.add("toast-pulse");
+    existing._hideTimer = setTimeout(() => {
+      existing.classList.remove("show");
+      existing._removeTimer = setTimeout(() => existing.remove(), 220);
+    }, 2400);
+    return;
+  }
   const t = document.createElement("div");
   t.className = "toast" + (type ? " " + type : "");
+  t.dataset.toastKey = key;
   t.textContent = msg;
   host.appendChild(t);
   requestAnimationFrame(() => t.classList.add("show"));
-  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 220); }, 2400);
+  t._hideTimer = setTimeout(() => {
+    t.classList.remove("show");
+    t._removeTimer = setTimeout(() => t.remove(), 220);
+  }, 2400);
 }
 let _askResolve = null;
 function askCard({ title, msg, input, def, okText, danger }) {
@@ -1936,7 +1969,10 @@ function toggleTavilyKeyVisibility() {
   if (button) button.title = revealed ? "隐藏输入内容" : "显示输入内容";
 }
 function renderModelSelectors(settings = {}) {
-  if ("has_key" in settings) $("modelHelp").classList.toggle("hidden", !!settings.has_key);
+  if ("has_key" in settings) {
+    modelHasKey = !!settings.has_key;
+    if (modelHasKey) $("modelHelp")?.classList.add("hidden");
+  }
   if (settings.model_runtime_options && typeof settings.model_runtime_options === "object") {
     modelRuntimeOptions = settings.model_runtime_options;
   }
@@ -2149,31 +2185,90 @@ function sandboxData() {
   }
   return currentSandbox.data;
 }
-async function openOutlineSandbox() {
+function isSandboxVisible() {
+  if (sandboxMountedIn === "embedded") {
+    return $("app")?.classList.contains("production-open") && productionSection === "plan" && storyPlanView === "sandbox";
+  }
+  return !$("outlineOverlay")?.classList.contains("hidden");
+}
+function mountSandboxShell(mode) {
+  const overlay = $("outlineOverlay");
+  const host = $("storyPlanSandboxHost");
+  const shell = document.querySelector(".sandbox-shell");
+  const viewSwitch = $("storyPlanViewSwitch");
+  const toolbarRight = document.querySelector(".story-plan-toolbar-right");
+  if (!shell) return;
+  sandboxMountedIn = mode === "embedded" && host ? "embedded" : "overlay";
+  if (sandboxMountedIn === "embedded") {
+    shell.classList.add("sandbox-embedded");
+    if (shell.parentElement !== host) host.appendChild(shell);
+    const sandboxHead = shell.querySelector(".sandbox-head");
+    if (viewSwitch && sandboxHead && viewSwitch.parentElement !== sandboxHead) {
+      sandboxHead.prepend(viewSwitch);
+    }
+    overlay?.classList.add("hidden");
+    host.classList.remove("hidden");
+  } else {
+    shell.classList.remove("sandbox-embedded");
+    if (viewSwitch && toolbarRight && viewSwitch.parentElement !== toolbarRight) {
+      toolbarRight.prepend(viewSwitch);
+    }
+    if (overlay && shell.parentElement !== overlay) overlay.appendChild(shell);
+    host?.classList.add("hidden");
+  }
+}
+async function loadOrInitWorkSandbox() {
+  sandboxList = await api(`/api/works/${currentWorkId}/sandboxes`, { method: "GET" });
+  if (!sandboxList.length) {
+    currentSandbox = await api(`/api/works/${currentWorkId}/sandboxes`, { body: { name: "主线推演", data: { nodes: [], edges: [] } } });
+    sandboxUnsaved = false;
+    $("sandboxConflictCopyBtn")?.classList.add("hidden");
+    sandboxList = [{ id: currentSandbox.id, name: currentSandbox.name,
+      updated_at: currentSandbox.updated_at, node_count: 0, edge_count: 0 }];
+    syncSandboxChapters(false);
+    await saveOutlineSandbox(false);
+  } else await loadOutlineSandbox(sandboxList[0].id);
+  renderSandboxList();
+}
+async function openOutlineSandbox(options = {}) {
   if (!currentWorkId) { showToast("先选一个作品", "err"); return; }
   if (!await flushEditorSave()) return;
   if (currentSandbox && !await flushSandboxSave()) {
     showToast("当前沙盘尚未保存，暂不能切换", "err"); return;
   }
+  const embed = !!options.embedded || ($("app")?.classList.contains("production-open") && !options.overlay);
+  if (embed) {
+    if (productionSection !== "plan") {
+      storyPlanView = "sandbox";
+      localStorage.setItem("storyPlanView", "sandbox");
+      await setProductionSection("plan");
+      return;
+    }
+    storyPlanView = "sandbox";
+    localStorage.setItem("storyPlanView", "sandbox");
+    mountSandboxShell("embedded");
+    renderStoryPlan();
+    try { await loadOrInitWorkSandbox(); }
+    catch (e) { showToast("沙盘加载失败：" + e.message, "err"); }
+    return;
+  }
+  mountSandboxShell("overlay");
   $("outlineOverlay").classList.remove("hidden");
-  try {
-    sandboxList = await api(`/api/works/${currentWorkId}/sandboxes`, { method: "GET" });
-    if (!sandboxList.length) {
-      currentSandbox = await api(`/api/works/${currentWorkId}/sandboxes`, { body: { name: "主线推演", data: { nodes: [], edges: [] } } });
-      sandboxUnsaved = false;
-      $("sandboxConflictCopyBtn")?.classList.add("hidden");
-      sandboxList = [{ id: currentSandbox.id, name: currentSandbox.name,
-        updated_at: currentSandbox.updated_at, node_count: 0, edge_count: 0 }];
-      syncSandboxChapters(false);
-      await saveOutlineSandbox(false);
-    } else await loadOutlineSandbox(sandboxList[0].id);
-    renderSandboxList();
-  } catch (e) { showToast("沙盘加载失败：" + e.message, "err"); }
+  try { await loadOrInitWorkSandbox(); }
+  catch (e) { showToast("沙盘加载失败：" + e.message, "err"); }
 }
 async function closeOutlineSandbox() {
   if (currentSandbox && !await flushSandboxSave()) {
     showToast("沙盘尚未保存，请检查网络后重试", "err");
     return false;
+  }
+  if (sandboxMountedIn === "embedded") {
+    mountSandboxShell("overlay");
+    if (storyPlanView === "sandbox") {
+      storyPlanView = "route";
+      localStorage.setItem("storyPlanView", "route");
+      renderStoryPlan();
+    }
   }
   $("outlineOverlay").classList.add("hidden");
   sandboxDrag = null; sandboxPan = null;
@@ -2193,7 +2288,7 @@ async function loadOutlineSandbox(sid) {
     node_count: currentSandbox.data?.nodes?.length || 0, edge_count: currentSandbox.data?.edges?.length || 0 });
   selectedSandboxNodeId = currentSandbox.data?.nodes?.[0]?.id || null; sandboxAiCandidates = [];
   renderSandboxList(); renderOutlineSandbox(); renderSandboxInspector();
-  fitSandbox(.6); // 打开/切换沙盘先看全貌（最小 60%，再小就看不清字了）
+  fitSandbox(.85); // 打开/切换沙盘保持清晰可读（默认不低于 85%，手动点“适应”可继续缩小）
   return true;
 }
 function renderSandboxList() {
@@ -2386,7 +2481,7 @@ function renderOutlineSandbox() {
         <div class="sandbox-node-dir">${esc(node.direction || sandboxKindLabel(node.kind))}</div>
         <button type="button" class="sandbox-node-quick-add" data-add-branch="${esc(node.id)}" title="从此节点添加分支" aria-label="添加分支">+</button>
       </div>
-      <div class="sandbox-node-title">${esc(node.title)}</div>
+      <div class="sandbox-node-title" title="${esc(node.title)}">${esc(node.title)}</div>
       <div class="sandbox-node-summary">${esc(node.summary || "点击填写这个情节点会发生什么")}</div>
       <div class="sandbox-node-meta">${node.chapter_id ? "已关联正文章节" : node.plan_node_id ? "已采纳为规划" : "候选未来"}${node.characters ? ` · ${esc(node.characters)}` : ""}</div>
       ${parents.has(node.id) ? `<button class="sandbox-node-collapse" data-collapse-node="${esc(node.id)}" title="${node.collapsed ? "展开子节点" : "收起子节点"}">${node.collapsed ? "+" : "−"}</button>` : ""}
@@ -2394,6 +2489,8 @@ function renderOutlineSandbox() {
   nodesHost.querySelectorAll(".sandbox-node").forEach(element => {
     element.addEventListener("pointerdown", startSandboxDrag);
     element.addEventListener("click", () => selectSandboxNode(element.dataset.nodeId));
+    element.addEventListener("pointerenter", () => { hoveredSandboxNodeId = element.dataset.nodeId; syncSandboxEdgeHighlights(); });
+    element.addEventListener("pointerleave", () => { if (hoveredSandboxNodeId === element.dataset.nodeId) { hoveredSandboxNodeId = null; syncSandboxEdgeHighlights(); } });
   });
   nodesHost.querySelectorAll("[data-add-branch]").forEach(button => {
     button.addEventListener("pointerdown", event => event.stopPropagation());
@@ -2410,17 +2507,32 @@ function renderOutlineSandbox() {
   renderSandboxEdges();
   renderSandboxInspector();
 }
+function syncSandboxEdgeHighlights() {
+  const edgeHost = $("sandboxEdges");
+  if (!edgeHost) return;
+  const focus = hoveredSandboxNodeId || selectedSandboxNodeId;
+  edgeHost.querySelectorAll(".sandbox-edge-label").forEach(label => {
+    const active = !!focus && (label.dataset.from === focus || label.dataset.to === focus);
+    label.classList.toggle("active", active);
+  });
+  edgeHost.querySelectorAll(".sandbox-edge").forEach(edge => {
+    const active = !!focus && (edge.dataset.from === focus || edge.dataset.to === focus);
+    edge.classList.toggle("active", active);
+  });
+}
 function renderSandboxEdges() {
   if (!currentSandbox) return;
   const data = sandboxData(), byId = new Map(data.nodes.map(node => [node.id, node]));
   const hidden = sandboxHiddenNodeIds();
+  const focus = hoveredSandboxNodeId || selectedSandboxNodeId;
   $("sandboxEdges").innerHTML = data.edges.map(edge => {
     const from = byId.get(edge.from), to = byId.get(edge.to); if (!from || !to || hidden.has(edge.from) || hidden.has(edge.to)) return "";
     const x1 = (+from.x || 0) + 220, y1 = (+from.y || 0) + 48, x2 = +to.x || 0, y2 = (+to.y || 0) + 48;
     const bend = Math.max(50, Math.abs(x2 - x1) * .45);
     const path = `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
     const direction = ["主线", "推进", "发散", "收束"].includes(edge.label) ? edge.label : to.direction;
-    return `<path class="sandbox-edge ${sandboxDirectionClass(direction)}" d="${path}"></path>${edge.label ? `<text class="sandbox-edge-label" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}">${esc(edge.label)}</text>` : ""}`;
+    const active = !!focus && (edge.from === focus || edge.to === focus);
+    return `<path class="sandbox-edge ${sandboxDirectionClass(direction)} ${active ? "active" : ""}" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}" d="${path}"></path>${edge.label ? `<text class="sandbox-edge-label ${active ? "active" : ""}" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}">${esc(edge.label)}</text>` : ""}`;
   }).join("");
 }
 function toggleSandboxCollapse(nodeId) {
@@ -2430,6 +2542,7 @@ function toggleSandboxCollapse(nodeId) {
 function selectSandboxNode(nodeId) {
   selectedSandboxNodeId = nodeId; sandboxAiCandidates = [];
   $("sandboxNodes").querySelectorAll(".sandbox-node").forEach(el => el.classList.toggle("selected", el.dataset.nodeId === nodeId));
+  syncSandboxEdgeHighlights();
   renderSandboxInspector();
 }
 function selectFirstSandboxNode() {
@@ -2656,7 +2769,7 @@ function autoLayoutSandbox(feedback = true) {
     let bottom = -Infinity;
     col.sort((a, b) => a.y - b.y).forEach(node => { node.y = Math.round(Math.max(node.y, bottom + SANDBOX_GAP)); bottom = node.y + heightOf(node); });
   });
-  renderOutlineSandbox(); fitSandbox(.6); scheduleSandboxSave(); if (feedback) showToast("布局已整理", "ok");
+  renderOutlineSandbox(); fitSandbox(.85); scheduleSandboxSave(); if (feedback) showToast("布局已整理", "ok");
 }
 function startSandboxDrag(event) {
   if (event.button !== 0) return;
@@ -2712,7 +2825,7 @@ $("sandboxViewport").addEventListener("pointermove", event => {
 }));
 // 沙盘打开时的快捷键：+ / - 缩放，0 适应画布（在输入框里不响应）
 document.addEventListener("keydown", event => {
-  if ($("outlineOverlay").classList.contains("hidden") || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (!isSandboxVisible() || event.ctrlKey || event.metaKey || event.altKey) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.target.isContentEditable) return;
   if (event.key === "+" || event.key === "=") zoomSandbox(1.2);
   else if (event.key === "-") zoomSandbox(1 / 1.2);
@@ -3537,29 +3650,49 @@ function renderAgentSessionList() {
   }).join("") : '<div class="agent-session-empty">当前范围还没有会话</div>';
 }
 
+function closeAiMoreMenu() {
+  $("aiMoreMenu")?.removeAttribute("open");
+}
+function closeProductionMoreMenu() {
+  $("productionMoreMenu")?.removeAttribute("open");
+}
+document.addEventListener("pointerdown", e => {
+  if (!e.target.closest("#productionMoreMenu")) closeProductionMoreMenu();
+  if (!e.target.closest("#aiMoreMenu")) closeAiMoreMenu();
+});
+
 function toggleAISide() {
   const app = $("app");
   const opening = !app.classList.contains("ai-open");
-  // 笔记本宽度下两个工具栏会挤压正文；一次只展开一个，手机仍由 CSS 处理为全屏面板。
+  const inCanvas = app.classList.contains("production-open");
   if (opening && window.innerWidth <= 700 && app.classList.contains("story-open")) {
     storyRestoreAI = false;
     closeStoryDrawer();
   }
   const open = app.classList.toggle("ai-open");
   localStorage.setItem("aiOpen", open ? "1" : "0");
-  if (open) setTimeout(() => {
-    setAiTtsBtn(); renderAgent(); renderAgentSelection(); renderAgentSkills(); renderAgentSessionControls();
-    if (agentSessionScopeKey !== agentScopeKey()) loadAgentSessions();
-    $("agentInput").focus();
-  }, 50);
-  else {
+  if (open) {
+    if (inCanvas) {
+      if (canvasFocusMode) toggleCanvasFocus(false);
+      canvasRightTab = "ai";
+    }
+    setTimeout(() => {
+      setAiTtsBtn(); renderAgent(); renderAgentSelection(); renderAgentSkills(); renderAgentSessionControls();
+      if (agentSessionScopeKey !== agentScopeKey()) loadAgentSessions();
+      $("agentInput").focus();
+    }, 50);
+  } else {
     if ("speechSynthesis" in window) speechSynthesis.cancel(); // 收起侧栏时停止朗读
+    if (inCanvas && $("productionWorkspace")?.classList.contains("inspector-open")) {
+      canvasRightTab = "inspector";
+    }
     const workspace = $("productionWorkspace");
     if (productionAutoClosedResources && workspace?.getBoundingClientRect().width - 286 - 340 >= 480) {
       workspace.classList.remove("resources-closed");
       productionAutoClosedResources = false;
     }
   }
+  syncCanvasRightRail();
   syncWorkspaceLayout();
 }
 function renderAgentSources(sources) {
@@ -3805,22 +3938,121 @@ function toggleCanvasProgress(open = $("canvasProgress").classList.contains("hid
   $("writingGuideFlow").setAttribute("aria-expanded", String(open));
 }
 
+function contextualWritingGuide(guide) {
+  if (!guide) return null;
+  if (!$("app")?.classList.contains("production-open")) return guide;
+  const workId = guide.work_id || currentWorkId;
+  const cid = writingGuideChapterId();
+  const ready = new Set((guide.checks || []).filter(item => item.status === "ready").map(item => item.key));
+  const facts = guide.facts || {};
+  if (productionSection === "plan") {
+    if (!ready.has("story_direction")) {
+      return {
+        ...guide,
+        stage_label: "剧情规划 · 总纲",
+        message: "先搭一个简明故事总纲，或者直接切到推演沙盘试排几条路线。",
+        primary_action: { id: "create_book_plan", kind: "agent_intent", label: "AI 整理总纲", work_id: workId, chapter_id: cid },
+        actions: [
+          { id: "open_sandbox", kind: "open_sandbox", label: "先推演", work_id: workId },
+          { id: "write_editor", kind: "navigate", target: "editor", label: "直接写", work_id: workId },
+        ],
+      };
+    }
+    if (!ready.has("chapter_plan")) {
+      return {
+        ...guide,
+        stage_label: "剧情规划 · 本章",
+        message: "当前章节还没有对应计划。可以让 AI 补一条章纲，或在推演视图试排分支。",
+        primary_action: { id: "complete_chapter_plan", kind: "agent_intent", label: "AI 补章纲", work_id: workId, chapter_id: cid },
+        actions: [
+          { id: "open_sandbox", kind: "open_sandbox", label: "去推演", work_id: workId },
+          { id: "write_editor", kind: "navigate", target: "editor", label: "回正文", work_id: workId },
+        ],
+      };
+    }
+    return {
+      ...guide,
+      stage_label: "剧情规划",
+      message: "已有主线与章纲。可以用沙盘推演后续分支，或回到正文开写。",
+      primary_action: { id: "simulate_next", kind: "agent_intent", label: "AI 推演后续", work_id: workId, chapter_id: cid },
+      actions: [
+        { id: "open_sandbox", kind: "open_sandbox", label: "打开推演", work_id: workId },
+        { id: "write_editor", kind: "navigate", target: "editor", label: "去写正文", work_id: workId },
+      ],
+    };
+  }
+  if (productionSection === "state") {
+    if (facts.production_analysis_status !== "current" && cid) {
+      return {
+        ...guide,
+        stage_label: "章节状态 · 待分析",
+        message: "这一章的设定变化与场景尚未更新。可运行一次 AI 分析同步本章状态。",
+        primary_action: { id: "analyze_chapter", kind: "analyze_chapter", label: "AI 分析本章", work_id: workId, chapter_id: cid },
+        actions: [
+          { id: "review_plan_realization", kind: "agent_intent", label: "核对章纲", work_id: workId, chapter_id: cid },
+          { id: "write_editor", kind: "navigate", target: "editor", label: "回正文", work_id: workId },
+        ],
+      };
+    }
+    return {
+      ...guide,
+      stage_label: "章节状态",
+      message: "本章状态已同步。可核对计划实现、做连续性复核，或继续下一章。",
+      primary_action: { id: "review_chapter", kind: "agent_intent", label: "连续性复核", work_id: workId, chapter_id: cid },
+      actions: [
+        { id: "review_plan_realization", kind: "agent_intent", label: "核对计划", work_id: workId, chapter_id: cid },
+        { id: "write_editor", kind: "navigate", target: "editor", label: "回正文", work_id: workId },
+      ],
+    };
+  }
+  if (productionSection === "canon") {
+    if (!facts.character_count && !productionCards.length) {
+      return {
+        ...guide,
+        stage_label: "世界设定",
+        message: "还没有基础设定，可以先让 AI 搭建主角和几条关键世界规则。",
+        primary_action: { id: "build_story_foundation", kind: "agent_intent", label: "AI 搭基础", work_id: workId, chapter_id: cid },
+        actions: [
+          { id: "goto_plan", kind: "navigate", target: "production_plan", label: "规划剧情", work_id: workId },
+          { id: "write_editor", kind: "navigate", target: "editor", label: "直接写", work_id: workId },
+        ],
+      };
+    }
+    return {
+      ...guide,
+      stage_label: "世界设定",
+      message: "选中任意设定卡可就地编辑或交给 AI 细化；需要安排章节可切到剧情规划。",
+      primary_action: { id: "goto_plan", kind: "navigate", target: "production_plan", label: "排剧情规划", work_id: workId },
+      actions: [
+        { id: "build_story_foundation", kind: "agent_intent", label: "AI 补全设定", work_id: workId, chapter_id: cid },
+        { id: "write_editor", kind: "navigate", target: "editor", label: "回正文", work_id: workId },
+      ],
+    };
+  }
+  return guide;
+}
+
 function renderWritingGuide() {
   const host = $("writingGuideCard");
   const flow = $("canvasProgress");
   if (!host || !flow) return;
   host.classList.toggle("hidden", !writingGuide);
-  $("writingGuideFlow").classList.toggle("hidden", !writingGuide);
+  const flowBtn = $("writingGuideFlow");
+  if (flowBtn) flowBtn.classList.toggle("hidden", !writingGuide);
   if (!writingGuide) { toggleCanvasProgress(false); return; }
-  $("writingGuideFlow").title = writingGuide.stage_label || "展开创作进度";
+  const viewGuide = contextualWritingGuide(writingGuide);
+  if (flowBtn) {
+    flowBtn.title = viewGuide.stage_label || "展开创作进度";
+    flowBtn.textContent = `创作进度 · ${writingGuide.stage_label || ""}`;
+  }
   const compact = !!agentMsgs.length || agentBusy || window.innerWidth <= 700;
   host.classList.toggle("compact", compact);
   const actionButton = (action, slot, primary = false) => action ? `<button class="${primary ? "guide-primary" : ""}" onclick="executeWritingGuideAction('${slot}')">${esc(action.label)}</button>` : "";
   host.innerHTML = compact
-    ? `<div class="writing-guide-compact"><span><b>下一步</b> ${esc(writingGuide.primary_action.label)}</span>${actionButton(writingGuide.primary_action, "primary", true)}<button class="ic" title="查看写作建议" onclick="this.closest('.writing-guide-card').classList.toggle('expanded')">${svg("chevD")}</button></div>
-       <div class="writing-guide-expanded"><p>${esc(writingGuide.message)}</p><div class="writing-guide-actions">${writingGuide.actions.map((item, index) => actionButton(item, String(index))).join("")}</div></div>`
-    : `<div class="writing-guide-title"><span>${svg("sparkles")}<b>写作导演</b></span><small>${esc(writingGuide.stage_label)} · 写前准备 ${esc(String(writingGuide.readiness.score))}</small></div>
-       <p>${esc(writingGuide.message)}</p><div class="writing-guide-actions">${actionButton(writingGuide.primary_action, "primary", true)}${writingGuide.actions.map((item, index) => actionButton(item, String(index))).join("")}</div>
+    ? `<div class="writing-guide-compact"><span><b>${esc(viewGuide.stage_label || "下一步")}</b> ${esc(viewGuide.primary_action.label)}</span>${actionButton(viewGuide.primary_action, "primary", true)}<button class="ic" title="查看写作建议" onclick="this.closest('.writing-guide-card').classList.toggle('expanded')">${svg("chevD")}</button></div>
+       <div class="writing-guide-expanded"><p>${esc(viewGuide.message)}</p><div class="writing-guide-actions">${viewGuide.actions.map((item, index) => actionButton(item, String(index))).join("")}</div></div>`
+    : `<div class="writing-guide-title"><span>${svg("sparkles")}<b>写作导演</b></span><small>${esc(viewGuide.stage_label)} · 写前准备 ${esc(String(writingGuide.readiness.score))}</small></div>
+       <p>${esc(viewGuide.message)}</p><div class="writing-guide-actions">${actionButton(viewGuide.primary_action, "primary", true)}${viewGuide.actions.map((item, index) => actionButton(item, String(index))).join("")}</div>
        <details><summary>查看写前准备情况 · ${esc(writingGuide.readiness.level)}</summary><ul>${writingGuide.checks.map(item => `<li><b>${esc(item.label)}</b><span>${esc(item.detail)}</span></li>`).join("")}</ul></details>`;
   const steps = [
     ["foundation", "基础", "canon"], ["story_planning", "规划", "plan"], ["chapter_planning", "本章", "plan"],
@@ -3839,7 +4071,7 @@ function renderWritingGuide() {
       && !writingGuide.facts.critical_alerts && !writingGuide.facts.warning_alerts && !writingGuide.facts.downstream_impacts) completedStages.add("review");
   flow.innerHTML = `<span class="writing-guide-flow-label">创作进度</span><div class="writing-guide-flow-steps">${steps.map(([stage, label, target]) =>
     `<button class="${activeStage === stage ? "active" : ""}" onclick="jumpWritingGuideStage('${target}')" title="${label}${completedStages.has(stage) ? "已具备" : ""}">${completedStages.has(stage) ? svg("check") : ""}${label}</button>`).join("")}</div>
-    <span class="writing-guide-flow-next">${esc(writingGuide.message)}</span>${actionButton(writingGuide.primary_action, "primary", true)}`;
+    <span class="writing-guide-flow-next">${esc(writingGuide.message)}</span>${actionButton(writingGuide.primary_action, "flow_primary", true)}<button class="ic" onclick="toggleCanvasProgress(false)" title="收起创作进度" aria-label="收起创作进度">${svg("x")}</button>`;
   syncEditorBar();
 }
 
@@ -3870,7 +4102,9 @@ const writingGuidePrompts = {
 
 async function executeWritingGuideAction(slot) {
   if (!writingGuide) return;
-  const action = slot === "primary" ? writingGuide.primary_action : writingGuide.actions[+slot];
+  const viewGuide = contextualWritingGuide(writingGuide);
+  const action = slot === "flow_primary" ? writingGuide.primary_action
+    : slot === "primary" ? viewGuide.primary_action : viewGuide.actions[+slot];
   await dispatchWritingGuideAction(action);
 }
 
@@ -3881,6 +4115,10 @@ async function runWritingGuideIntent(id, chapterId = null) {
 
 async function dispatchWritingGuideAction(action) {
   if (!action || action.work_id !== currentWorkId) return;
+  if (action.kind === "open_sandbox") {
+    await setStoryPlanView("sandbox");
+    return;
+  }
   if (action.kind === "navigate") {
     const targets = { production_canon: "canon", production_plan: "plan", production_state: "state", editor: "editor" };
     const target = targets[action.target];
@@ -4078,6 +4316,11 @@ async function sendAgent(guideAction = null) {
   let text = el.value.trim();
   if (!text && pendingAgentDocuments.length) text = "请阅读并根据本轮附件协助我。";
   if (!text) return;
+  if (!modelHasKey) {
+    $("modelHelp")?.classList.remove("hidden");
+    showToast("请先配置模型密钥，或使用免费的本地文字检查", "err");
+    return;
+  }
   const conversationMode = agentConversationMode;
   const baseMessages = agentMsgs.slice();
   let selection = agentSelection;
@@ -4087,7 +4330,7 @@ async function sendAgent(guideAction = null) {
   }
   // 先把正文框里未保存的手动编辑落库，避免 AI 基于旧正文操作、回显时覆盖手打内容
   if (!await flushEditorSave()) return;
-  if (currentSandbox && !$("outlineOverlay").classList.contains("hidden") && !await flushSandboxSave()) {
+  if (currentSandbox && isSandboxVisible() && !await flushSandboxSave()) {
     showToast("沙盘尚未保存，请检查网络后重试", "err"); return;
   }
   el.value = "";
@@ -4569,7 +4812,7 @@ function toggleAiTts() {
 }
 function setAiTtsBtn() {
   const b = $("aiTtsBtn"); if (!b) return;
-  setIcon(b, aiTts ? "volume" : "mute");
+  setIcon(b, aiTts ? "volume" : "mute", aiTts ? "自动朗读：开" : "自动朗读：关");
   b.classList.toggle("on", aiTts);
   b.title = aiTts ? "自动朗读：开（点一下关）" : "自动朗读：关（点一下开）";
 }
@@ -6228,30 +6471,57 @@ function productionChapterOptions(selectedId = productionChapterId) {
   return chapters.map(chapter => `<option value="${chapter.id}" ${chapter.id === +selectedId ? "selected" : ""}>第${chapter.ord}章《${esc(chapter.title || "未命名")}》</option>`).join("");
 }
 
+function productionActiveChapterId() {
+  return productionSection === "plan" ? (storyPlanLocateChapterId || productionChapterId || currentChapterId) : (productionChapterId || currentChapterId);
+}
+
 function syncProductionHeader() {
   const select = $("productionChapterSelect");
+  const activeId = productionActiveChapterId();
   if (select) {
-    select.innerHTML = productionChapterOptions();
+    select.innerHTML = chapters.length ? productionChapterOptions(activeId) : '<option value="">暂无章节</option>';
     select.disabled = !chapters.length;
   }
-  const locate = $("productionPlanLocate");
-  if (locate) {
-    locate.innerHTML = `<option value="">定位章节</option>${productionChapterOptions(storyPlanLocateChapterId)}`;
-    locate.disabled = !chapters.length;
-    locate.classList.toggle("hidden", productionSection !== "plan");
-  }
+  const idx = chapters.findIndex(c => c.id === +activeId);
+  if ($("productionPrevChapterBtn")) $("productionPrevChapterBtn").disabled = idx <= 0;
+  if ($("productionNextChapterBtn")) $("productionNextChapterBtn").disabled = idx < 0 || idx >= chapters.length - 1;
   $("productionCanonBtn")?.classList.toggle("active", productionSection === "canon");
   $("productionPlanBtn")?.classList.toggle("active", productionSection === "plan");
   $("productionStateBtn")?.classList.toggle("active", productionSection === "state");
+  if ($("productionMobileView")) $("productionMobileView").value = productionSection;
   $("productionWorkspace").dataset.section = productionSection;
   for (const id of ["productionCanonBtn", "productionPlanBtn", "productionStateBtn"]) {
-    $(id).setAttribute("aria-pressed", String($(id).classList.contains("active")));
+    $(id)?.setAttribute("aria-pressed", String($(id).classList.contains("active")));
   }
-  $("productionChapterSelect")?.classList.toggle("hidden", productionSection !== "state");
-  $("productionAnalyzeBtn")?.classList.toggle("hidden", productionSection !== "state");
-  $("productionAnalyzeBtn").disabled = productionSection !== "state" || !productionChapterId;
+  if ($("productionAnalyzeBtn")) $("productionAnalyzeBtn").disabled = productionSection !== "state" || !productionChapterId;
   $("productionSettingsBar")?.classList.add("hidden");
   syncProductionResourceToggle();
+  syncCanvasRightRail();
+}
+
+async function handleProductionChapterSelect(value) {
+  const next = +value;
+  if (!next) return;
+  if (productionSection === "state") {
+    await changeProductionChapter(next);
+  } else if (productionSection === "plan") {
+    locateStoryPlanChapter(next);
+  } else {
+    productionChapterId = next;
+    syncProductionHeader();
+    await loadProductionOverview();
+    await loadWritingGuide();
+  }
+}
+
+async function stepProductionChapter(delta) {
+  if (!chapters.length) return;
+  const activeId = productionActiveChapterId();
+  let idx = chapters.findIndex(c => c.id === +activeId);
+  if (idx < 0) idx = 0;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= chapters.length) return;
+  await handleProductionChapterSelect(chapters[nextIdx].id);
 }
 
 async function openProductionCanvas() {
@@ -6265,9 +6535,15 @@ async function openProductionCanvas() {
   closeStoryDrawer();
   $("app").classList.remove("side-open");
   $("app").classList.add("production-open");
+  canvasFocusMode = false;
+  canvasFocusPrev = null;
+  $("productionWorkspace").classList.remove("canvas-focus");
+  $("app").classList.remove("canvas-focus");
+  $("canvasFocusExitBtn")?.classList.add("hidden");
+  if ($("app").classList.contains("ai-open") && !productionSelected) canvasRightTab = "ai";
   setProductionLoading(true);
+  syncCanvasRightRail();
   syncWorkspaceLayout();
-  const workspace = $("productionWorkspace");
   resetProductionResourceVisibility();
   productionChapterId = currentChapterId || chapters[chapters.length - 1]?.id || null;
   if (!['canon', 'plan', 'state'].includes(productionSection)) productionSection = "canon";
@@ -6285,6 +6561,7 @@ async function openProductionCanvas() {
     }
     restoreCanvasScroll(memory.scroll);
   }
+  syncCanvasRightRail();
   adjustProductionInspectorLayout();
   document.querySelectorAll('[data-workspace]').forEach(button => button.classList.toggle('active', button.dataset.workspace === 'canvas'));
   return true;
@@ -6304,14 +6581,24 @@ async function maybePromptProductionAnalysis() {
 }
 
 async function closeProductionCanvas() {
-  const workspace = $('productionWorkspace');
+  if (sandboxMountedIn === "embedded") {
+    if (currentSandbox && !await flushSandboxSave()) {
+      showToast("沙盘尚未保存，请检查网络后重试", "err");
+      return false;
+    }
+    mountSandboxShell("overlay");
+  }
   canvasViewMemory.set(currentWorkId, { chapterId: currentChapterId, section: productionSection,
     scroll: captureCanvasScroll(),
     selected: productionSelected ? { type: productionSelected.type, id: productionSelected.item?.id, point: productionSelected.point, tab: inspectorTab } : null });
-  await flushProductionLayoutSave();
   if (!await closeProductionInspector()) return;
   await maybePromptProductionAnalysis();
-  $("app").classList.remove("production-open");
+  if (canvasFocusMode) toggleCanvasFocus(false);
+  if (window.innerWidth <= 700 && $("app").classList.contains("ai-open")) {
+    $("app").classList.remove("ai-open");
+    localStorage.setItem("aiOpen", "0");
+  }
+  $("app").classList.remove("production-open", "canvas-rail-ai", "canvas-rail-inspector", "canvas-rail-split", "canvas-rail-closed", "canvas-focus");
   clearProductionAgentTarget();
   if (currentChapterId) await loadChapter();
   if (editorCanvasReturn?.chapterId === currentChapterId) {
@@ -6342,18 +6629,32 @@ async function showProductionChapter() {
   await setProductionSection("state");
 }
 
+function syncStoryPlanTreeVisibility() {
+  const showTree = productionSection === "plan" && storyPlanView === "cards";
+  $("storyPlanTreePane")?.classList.toggle("hidden", !showTree);
+  syncProductionResourceToggle();
+}
+
 async function setProductionSection(section, opening = false) {
   if (!['canon', 'plan', 'state'].includes(section)) section = 'canon';
   if (!opening && productionSection === 'state' && section !== 'state') await maybePromptProductionAnalysis();
-  await flushProductionLayoutSave();
+  if (!opening && productionSection === 'plan' && section !== 'plan' && sandboxMountedIn === 'embedded') {
+    if (currentSandbox && !await flushSandboxSave()) { showToast("沙盘尚未保存，暂不能离开", "err"); return; }
+    mountSandboxShell("overlay");
+  }
   if (!await closeProductionInspector()) return;
   if (opening || productionSection !== section) resetProductionResourceVisibility();
   productionSection = section;
+  worldBatchMode = false; worldBatchSelected.clear();
+  storyPlanBatchMode = false; storyPlanBatchSelected.clear();
+  $("worldBatchBar")?.classList.add("hidden");
+  $("storyPlanBatchBar")?.classList.add("hidden");
   toggleCanvasProgress(false);
+  closeProductionMoreMenu();
   localStorage.setItem("productionSection", section);
   const planMode = section === "plan";
   $("productionResources")?.classList.toggle("hidden", planMode);
-  $("storyPlanTreePane")?.classList.toggle("hidden", !planMode);
+  syncStoryPlanTreeVisibility();
   $("storyPlanWorkspace")?.classList.toggle("hidden", !planMode);
   $("productionOverview")?.classList.add("hidden");
   $("productionCanvasViewport")?.classList.add("hidden");
@@ -6361,6 +6662,10 @@ async function setProductionSection(section, opening = false) {
   if (planMode) {
     productionMode = "plan";
     await loadStoryPlan();
+    if (storyPlanView === "sandbox") {
+      mountSandboxShell("embedded");
+      try { await loadOrInitWorkSandbox(); } catch (e) { showToast("沙盘加载失败：" + e.message, "err"); }
+    }
   } else if (section === "state") {
     if (!productionChapterId) productionChapterId = currentChapterId || chapters[chapters.length - 1]?.id || null;
     if (!productionChapterId) { showToast("当前作品还没有章节", "err"); productionSection = "canon"; return setProductionSection("canon", true); }
@@ -6371,13 +6676,13 @@ async function setProductionSection(section, opening = false) {
     await loadProductionOverview();
   }
   await loadWritingGuide();
+  syncWorkspaceLayout();
 }
 
 async function changeProductionChapter(value) {
   const next = +value;
   if (!next || next === productionChapterId) return;
   await maybePromptProductionAnalysis();
-  await flushProductionLayoutSave();
   if (!await closeProductionInspector()) return;
   if (currentChapterId !== next) await selectChapter(next);
   if (currentChapterId !== next || !editorReady() || productionSection !== "state") {
@@ -6396,7 +6701,8 @@ function locateStoryPlanChapter(value) {
   storyPlanLocateChapterId = +value || null;
   syncProductionHeader();
   renderStoryPlan();
-  const row = $("storyPlanTree")?.querySelector(`[data-plan-chapter="${storyPlanLocateChapterId}"]`);
+  const row = $("storyPlanBoard")?.querySelector(`[data-plan-chapter="${storyPlanLocateChapterId}"]`)
+    || $("storyPlanTree")?.querySelector(`[data-plan-chapter="${storyPlanLocateChapterId}"]`);
   row?.scrollIntoView({ block: "center", behavior: "smooth" });
   scheduleWritingGuideRefresh();
 }
@@ -6421,11 +6727,12 @@ async function loadProductionResources(chapterId = productionChapterId) {
 async function loadProductionOverview() {
   if (!currentWorkId) return;
   const workId = currentWorkId;
+  const chapterQuery = productionChapterId ? `?chapter_id=${productionChapterId}` : "";
   setProductionLoading(true);
   try {
     const [overview] = await Promise.all([
-      api(`/api/works/${currentWorkId}/production`, { method: "GET" }),
-      loadProductionResources(null),
+      api(`/api/works/${currentWorkId}/production${chapterQuery}`, { method: "GET" }),
+      loadProductionResources(productionChapterId),
     ]);
     if (workId !== currentWorkId || productionSection !== "canon") return;
     productionOverviewData = overview;
@@ -6452,14 +6759,6 @@ async function loadProductionChapter() {
     if (chapterId !== productionChapterId || productionSection !== "state") return;
     productionChapterData = chapterData;
     productionChapterPlans = plans || [];
-    const layoutDraftKey = `productionLayoutDraft:${currentUsername || "user"}:${currentWorkId}:${productionChapterId}`;
-    try {
-      const draft = JSON.parse(localStorage.getItem(layoutDraftKey) || "null");
-      if (draft?.layout && (!productionChapterData.layout?.updated_at || draft.saved_at / 1000 > productionChapterData.layout.updated_at)) {
-        productionChapterData.layout = { ...(productionChapterData.layout || {}), layout: draft.layout };
-        $("productionSaveStatus").textContent = "已恢复本机布局";
-      }
-    } catch (e) { /* ignore malformed local draft */ }
     productionCards = productionChapterData.after?.cards || [];
     syncProductionSettings(productionChapterData.settings || {});
     renderProductionResources();
@@ -6484,11 +6783,12 @@ function displayChapterState(graph, remember = true) {
   viewport.classList.toggle("show-graph", graph && window.innerWidth > 700);
   viewport.dataset.graph = graph ? "1" : "0";
   $("productionCanvas").style.zoom = usesChapterGraph() ? productionZoom : 1;
-  if ($("chapterGraphSwitch")) $("chapterGraphSwitch").textContent = graph ? "切换清单" : "切换连线图";
+  if ($("chapterGraphSwitch")) $("chapterGraphSwitch").textContent = graph ? "切换清单" : "按人物视图";
   if (remember) {
     try { localStorage.setItem(positionKey(currentWorkId) + ":graph", graph ? "1" : "0"); } catch {}
     viewport.scrollTo(0, 0);
   }
+  renderProductionCanvas();
   if (usesChapterGraph()) requestAnimationFrame(() => {
     if (remember) fitProductionCanvas();
     updateProductionLinks();
@@ -6499,17 +6799,21 @@ function renderChapterPlanSummary() {
   const host = $("chapterPlanSummary");
   if (!host) return;
   const plans = productionChapterPlans || [];
+  const hasContent = !!(productionChapterData?.chapter?.content || "").trim();
+  const analyzed = productionChapterData?.chapter?.production_analysis_status === "current";
   host.innerHTML = `<div class="chapter-plan-summary-head">
     <button class="chapter-plan-toggle" aria-controls="chapterPlanDetails" aria-expanded="false"
       onclick="this.setAttribute('aria-expanded',String(!$('chapterPlanDetails').classList.toggle('hidden')))"><b>本章计划</b> ${plans.length || ""}</button>
-    <button id="chapterGraphSwitch" onclick="displayChapterState(!usesChapterGraph())">切换连线图</button>
-    ${(productionChapterData?.chapter?.content || "").trim() ? `<button onclick="runWritingQualityReview('chapter',productionChapterId)">正文体检</button>` : ""}
-    <button class="mobile-analysis" onclick="analyzeProductionChapter()">AI 分析本章</button>
+    <span class="chapter-summary-actions">
+      <button id="chapterGraphSwitch" onclick="displayChapterState(!usesChapterGraph())">按人物视图</button>
+      <button id="productionAnalyzeBtn" class="${analyzed ? "" : "btn-primary"}" data-ic="sparkles" data-label="AI 分析本章" title="AI 分析本章" onclick="analyzeProductionChapter()"></button>
+      ${hasContent ? `<button onclick="runWritingQualityReview('chapter',productionChapterId)">正文体检</button>` : ""}
+    </span>
     </div>
     <div id="chapterPlanDetails" class="hidden">
     <button onclick="setProductionSection('plan')">查看规划</button>
-    ${plans.length ? `<div class="chapter-plan-summary-list">${plans.map(plan => `<div><b>${esc(plan.title)}</b><span>${esc(plan.goal || plan.expected_outcome || plan.summary || "未填写目标")}</span><small>${esc(storyPlanRealizationLabel(plan, productionChapterId))}</small><button onclick="reviewChapterPlan(${plan.id})">核对</button></div>`).join("")}</div>`
-      : `<div class="guide-empty-actions"><button onclick="runWritingGuideIntent('complete_chapter_plan',productionChapterId)">AI 补本章计划</button><button onclick="runWritingGuideIntent('simulate_next',productionChapterId)">推演后续</button><button onclick="jumpWritingGuideStage('editor')">直接写</button></div>`}</div>`;
+    ${plans.length ? `<div class="chapter-plan-summary-list">${plans.map(plan => `<div><b>${esc(plan.title)}</b><span>${esc(plan.goal || plan.expected_outcome || plan.summary || "未填写目标")}</span><small class="${storyPlanRealizationToneClass(plan, productionChapterId)}">${esc(storyPlanRealizationLabel(plan, productionChapterId))}</small><button onclick="reviewChapterPlan(${plan.id})">核对</button></div>`).join("")}</div>`
+      : `<div class="guide-empty-actions"><button onclick="runWritingGuideIntent('complete_chapter_plan',productionChapterId)">AI 补本章计划</button><button onclick="setProductionSection('plan').then(()=>setStoryPlanView('sandbox'))">推演后续</button><button onclick="jumpWritingGuideStage('editor')">直接写</button></div>`}</div>`;
   let graph = false;
   try { graph = localStorage.getItem(positionKey(currentWorkId) + ":graph") === "1"; } catch {}
   displayChapterState(graph, false);
@@ -6550,22 +6854,154 @@ function syncProductionSettings(settings) {
   if ($("productionAutoAnalyze")) $("productionAutoAnalyze").checked = !!settings.auto_analyze_on_leave;
 }
 
+function worldResourceMeta(item) {
+  const metaMap = productionOverviewData?.resource_meta?.[item.resource_type === "character" ? "characters" : "cards"];
+  return metaMap?.[String(item.id)] || null;
+}
+
+function setWorldSortBy(value) {
+  worldSortBy = value || "category";
+  localStorage.setItem("worldSortBy", worldSortBy);
+  renderProductionOverview();
+}
+
+function setWorldDensity(value) {
+  worldDensity = value === "compact" ? "compact" : "cards";
+  localStorage.setItem("worldDensity", worldDensity);
+  renderProductionOverview();
+}
+
+function toggleWorldBatch(force) {
+  worldBatchMode = force == null ? !worldBatchMode : !!force;
+  if (!worldBatchMode) worldBatchSelected.clear();
+  renderProductionOverview();
+}
+
+function toggleWorldBatchItem(key) {
+  if (worldBatchSelected.has(key)) worldBatchSelected.delete(key);
+  else worldBatchSelected.add(key);
+  renderProductionOverview();
+}
+
+function selectAllWorldBatch(keys) {
+  const allSelected = keys.length > 0 && keys.every(k => worldBatchSelected.has(k));
+  if (allSelected) keys.forEach(k => worldBatchSelected.delete(k));
+  else keys.forEach(k => worldBatchSelected.add(k));
+  renderProductionOverview();
+}
+
+async function batchWorldHandoffAI() {
+  const selected = productionResourceItems().filter(item => worldBatchSelected.has(`${item.resource_type}:${item.id}`));
+  if (!selected.length) return;
+  const lines = selected.map(item => `- [${productionCategoryLabels[item.category] || item.category}] ${item.name}：${item.resource_summary}`);
+  agentSelection = {
+    context_kind: "canvas_batch",
+    work_id: currentWorkId,
+    title: `已选 ${selected.length} 项设定`,
+    text: `[画布批量设定引用（${selected.length} 项）]\n${lines.join("\n")}`,
+  };
+  renderAgentSelection();
+  toggleWorldBatch(false);
+  openProductionAI();
+}
+
+async function batchWorldArchiveCards() {
+  const selectedCards = productionResourceItems().filter(item => item.resource_type === "card" && worldBatchSelected.has(`card:${item.id}`));
+  if (!selectedCards.length) { showToast("请选择要归档的设定卡（人物档案需在人物详情中删除）", "err"); return; }
+  if (!await askCard({ title: `归档所选 ${selectedCards.length} 张设定卡？`, msg: "归档后将从设定库移除，历史状态保留。", okText: "确认归档", danger: true })) return;
+  try {
+    for (const card of selectedCards) {
+      await api(`/api/production/cards/${card.id}`, { method: "DELETE" });
+    }
+    toggleWorldBatch(false);
+    await loadProductionOverview();
+    showToast(`已归档 ${selectedCards.length} 张设定卡`, "ok");
+  } catch (e) { showToast(e.message, "err"); }
+}
+
+function renderWorldBatchBar(visibleKeys) {
+  const bar = $("worldBatchBar");
+  if (!bar) return;
+  if (!worldBatchMode || productionSection !== "canon") {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  const count = worldBatchSelected.size;
+  const selectedCardCount = [...worldBatchSelected].filter(k => k.startsWith("card:")).length;
+  bar.classList.remove("hidden");
+  bar.innerHTML = `<span>已选 <b>${count}</b> 项</span>
+    <button onclick="selectAllWorldBatch(${JSON.stringify(visibleKeys).replace(/"/g, "&quot;")})">全选 / 反选</button>
+    <button class="btn-primary" ${count ? "" : "disabled"} onclick="batchWorldHandoffAI()">交给 AI</button>
+    <button class="danger-link" ${selectedCardCount ? "" : "disabled"} onclick="batchWorldArchiveCards()">归档设定${selectedCardCount ? ` (${selectedCardCount})` : ""}</button>
+    <button onclick="toggleWorldBatch(false)">取消</button>`;
+}
+
 function renderProductionOverview() {
   const data = productionOverviewData;
   if (!data) return;
   const query = ($('productionResourceSearch')?.value || '').trim().toLowerCase();
-  const allItems = productionResourceItems();
+  const allItems = productionResourceItems().map(item => ({ ...item, _meta: worldResourceMeta(item) }));
   const items = allItems.filter(item => !query || `${item.name} ${item.resource_summary}`.toLowerCase().includes(query));
   const categories = Object.keys(productionCategoryLabels);
   const shownCategories = productionResourceCategory === 'all' ? categories : [productionResourceCategory];
+  const sortList = list => {
+    const copy = [...list];
+    if (worldSortBy === "appearance") {
+      copy.sort((a, b) => (b._meta?.last_chapter_ord ?? -1) - (a._meta?.last_chapter_ord ?? -1) || (b._meta?.pending_count || 0) - (a._meta?.pending_count || 0) || a.name.localeCompare(b.name, "zh-CN"));
+    } else if (worldSortBy === "updated") {
+      copy.sort((a, b) => (b._meta?.updated_at || 0) - (a._meta?.updated_at || 0) || a.name.localeCompare(b.name, "zh-CN"));
+    } else if (worldSortBy === "name") {
+      copy.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+    }
+    return copy;
+  };
   const cardThumb = item => {
+    const imgs = typeof imagesForProductionResource === "function" ? imagesForProductionResource(item.resource_type, item.id) : [];
+    const cover = imgs.find(img => img.selected) || imgs[0];
+    if (cover) {
+      return `<span class="overview-thumb${item.resource_type === "character" ? " overview-thumb-char" : ""}"><img data-resource-image="${cover.id}" alt="${esc(item.name)}"></span>`;
+    }
     if (item.resource_type === "character") {
       return `<span class="overview-thumb overview-thumb-char"><span>${esc(entityInitial(item))}</span>${item.has_image ? `<img class="hidden" data-entity-image="${item.id}" alt="">` : ""}</span>`;
     }
-    const imgs = typeof imagesForProductionResource === "function" ? imagesForProductionResource("card", item.id) : [];
-    const cover = imgs.find(img => img.selected) || imgs[0];
-    return cover ? `<span class="overview-thumb"><img data-resource-image="${cover.id}" alt=""></span>` : "";
+    return `<span class="overview-thumb overview-thumb-icon">${svg(productionCategoryIcons[item.category] || "book")}</span>`;
   };
+  const renderCard = item => {
+    const key = `${item.resource_type}:${item.id}`;
+    const meta = item._meta;
+    const stateText = meta?.state ? productionStateBrief(meta.state) : "";
+    const hasState = stateText && stateText !== "暂无状态";
+    const toneClass = meta?.pending_count ? "status-pending" : meta?.in_selected_chapter ? "status-active" : hasState ? "status-recorded" : "status-idle";
+    const selected = worldBatchSelected.has(key);
+    const clickExpr = worldBatchMode
+      ? `toggleWorldBatchItem('${key}')`
+      : (item.resource_type === "character" ? `inspectProductionCharacter(${item.id})` : `inspectProductionCard(${item.id})`);
+    const pills = [
+      worldSortBy !== "category" ? `<span class="overview-pill pill-cat">${esc(productionCategoryLabels[item.category] || item.category)}</span>` : "",
+      meta?.pending_count ? `<span class="overview-pill pill-warn">${meta.pending_count} 待确认</span>` : "",
+      meta?.last_chapter_ord ? `<span class="overview-pill pill-chap">第${meta.last_chapter_ord}章出场</span>` : "",
+    ].filter(Boolean).join("");
+    return `<button class="overview-resource-card ${toneClass}${selected ? " batch-selected" : ""}" data-resource-card="${key}" onclick="${clickExpr}">
+      ${worldBatchMode ? `<span class="batch-check" aria-hidden="true">${selected ? svg("check") : ""}</span>` : ""}
+      ${cardThumb(item)}
+      <span class="overview-card-copy">
+        <span class="overview-card-title-row"><b>${esc(item.name)}</b>${pills ? `<span class="overview-card-pills">${pills}</span>` : ""}</span>
+        <small>${esc(item.resource_summary)}</small>
+        ${hasState ? `<span class="overview-card-state">${esc(stateText)}</span>` : ""}
+      </span>
+    </button>`;
+  };
+  const visibleItems = worldSortBy === "category"
+    ? shownCategories.flatMap(category => items.filter(item => item.category === category))
+    : sortList(items.filter(item => productionResourceCategory === "all" || item.category === productionResourceCategory));
+  const groupsHtml = worldSortBy === "category"
+    ? shownCategories.map(category => {
+        const group = items.filter(item => item.category === category);
+        if (!group.length && productionResourceCategory === 'all') return '';
+        return `<section><h3>${productionCategoryLabels[category]} <small>${group.length}</small><button class="ic" onclick="newProductionResource('${category}')" title="新建${productionCategoryLabels[category]}">${svg('plus')}</button></h3><div class="overview-grid ${worldDensity === 'compact' ? 'density-compact' : ''}">${group.slice(0, 24).map(renderCard).join("") || '<span class="production-empty compact">没有匹配的设定</span>'}</div>${group.length > 24 ? `<button onclick="setProductionResourceCategory('${category}');toggleProductionResources(true)">查看全部 ${group.length} 项</button>` : ''}</section>`;
+      }).join("")
+    : `<section><h3>${productionResourceCategory === 'all' ? '全部设定总览' : productionCategoryLabels[productionResourceCategory]} <small>${visibleItems.length}</small></h3><div class="overview-grid ${worldDensity === 'compact' ? 'density-compact' : ''}">${visibleItems.map(renderCard).join("") || '<span class="production-empty compact">没有匹配的设定</span>'}</div></section>`;
   $("productionOverview").innerHTML = `
     <div class="production-overview-head">
       <h2><span class="manuscript-seal" aria-hidden="true">卷</span>${esc(works.find(work => work.id === currentWorkId)?.title || "世界设定")}</h2>
@@ -6574,6 +7010,17 @@ function renderProductionOverview() {
           <option value="all">全部设定</option>
           ${categories.map(key => `<option value="${key}" ${key === productionResourceCategory ? 'selected' : ''}>${productionCategoryLabels[key]}</option>`).join("")}
         </select>
+        <select id="worldSortSelect" aria-label="排序方式" onchange="setWorldSortBy(this.value)">
+          <option value="category" ${worldSortBy === "category" ? "selected" : ""}>按分类分组</option>
+          <option value="appearance" ${worldSortBy === "appearance" ? "selected" : ""}>按最近出场</option>
+          <option value="updated" ${worldSortBy === "updated" ? "selected" : ""}>按最近修改</option>
+          <option value="name" ${worldSortBy === "name" ? "selected" : ""}>按名称</option>
+        </select>
+        <span class="world-density-switch" role="group" aria-label="视图密度">
+          <button class="${worldDensity === "cards" ? "active" : ""}" onclick="setWorldDensity('cards')">卡片</button>
+          <button class="${worldDensity === "compact" ? "active" : ""}" onclick="setWorldDensity('compact')">紧凑</button>
+        </span>
+        <button class="${worldBatchMode ? "active" : ""}" onclick="toggleWorldBatch()">批量</button>
         <button onclick="openWorkNotes(${currentWorkId})" data-ic="book" data-label="创作总则"></button>
         <select class="world-new" aria-label="新建设定" onchange="if(this.value){newProductionResource(this.value);this.value=''}">
           <option value="">＋ 新建设定</option>
@@ -6582,11 +7029,8 @@ function renderProductionOverview() {
       </div>
     </div>
     ${allItems.length ? items.length ? '' : '<div class="production-empty compact">没有匹配的设定</div>' : `<div class="production-empty guide-empty"><b>还没有基础设定</b><span>先确定主角和少量关键规则即可，不必一次设计完整世界。</span><div class="guide-empty-actions"><button class="btn-primary" onclick="runWritingGuideIntent('build_story_foundation')">AI 帮我搭基础</button><button onclick="newProductionCharacter()">新建人物</button><button onclick="setProductionSection('plan')">先规划剧情</button></div></div>`}
-    <div class="production-world-groups">${shownCategories.map(category => {
-      const group = items.filter(item => item.category === category);
-      if (!group.length && productionResourceCategory === 'all') return '';
-      return `<section><h3>${productionCategoryLabels[category]} <small>${group.length}</small><button class="ic" onclick="newProductionResource('${category}')" title="新建${productionCategoryLabels[category]}">${svg('plus')}</button></h3><div>${group.slice(0, 12).map(item => `<button class="overview-resource-card" onclick="${item.resource_type === "character" ? `inspectProductionCharacter(${item.id})` : `inspectProductionCard(${item.id})`}">${cardThumb(item)}<span class="overview-card-copy"><b>${esc(item.name)}</b><small>${esc(item.resource_summary)}</small></span></button>`).join("") || '<span class="production-empty compact">没有匹配的设定</span>'}</div>${group.length > 12 ? `<button onclick="setProductionResourceCategory('${category}');toggleProductionResources(true)">查看全部 ${group.length} 项</button>` : ''}</section>`;
-    }).join("")}</div>`;
+    <div class="production-world-groups">${groupsHtml}</div>`;
+  renderWorldBatchBar(visibleItems.map(item => `${item.resource_type}:${item.id}`));
   applyIcons();
   hydrateEntityImages($("productionOverview"));
   if (typeof hydrateResourceImages === "function") hydrateResourceImages($("productionOverview"));
@@ -6612,7 +7056,11 @@ function toggleProductionResources(force) {
   const open = force == null ? workspace.classList.contains("resources-closed") : !!force;
   workspace.classList.toggle("resources-closed", !open);
   productionAutoClosedResources = false;
-  if (open && window.innerWidth <= 700) workspace.classList.remove('inspector-open');
+  if (open && window.innerWidth <= 700) {
+    workspace.classList.remove('inspector-open');
+    canvasRightTab = null;
+    syncCanvasRightRail();
+  }
   syncProductionResourceToggle();
 }
 
@@ -6626,8 +7074,10 @@ function resetProductionResourceVisibility() {
 function syncProductionResourceToggle() {
   const button = $('productionResourcesToggle');
   if (!button) return;
+  const hasTree = productionSection !== 'plan' || storyPlanView === 'cards';
+  button.classList.toggle('hidden', !hasTree);
   const closed = $('productionWorkspace').classList.contains('resources-closed');
-  button.setAttribute('aria-expanded', String(!closed));
+  button.setAttribute('aria-expanded', String(!closed && hasTree));
   button.setAttribute('aria-controls', productionSection === 'plan' ? 'storyPlanTreePane' : 'productionResources');
   button.setAttribute('aria-label', `${closed ? '展开' : '收起'}${productionSection === 'plan' ? '规划目录' : '资源目录'}`);
   button.classList.toggle('resources-collapsed', closed);
@@ -6720,30 +7170,36 @@ function renderProductionResources() {
   const { collapsed } = productionResourceTreeState();
   const resourceSelected = ['character', 'card'].includes(productionSelected?.type);
   $("productionResourceCount").textContent = query ? `${items.length} / ${allItems.length} 项` : `${allItems.length} 项`;
+  const renderFolder = ([category, label], isEmpty = false) => {
+    const group = items.filter(item => item.category === category);
+    if (query && !group.length) return '';
+    const total = allItems.filter(item => item.category === category).length;
+    const open = isEmpty ? false : (!!query || !collapsed.has(category));
+    const selected = productionResourceCategory === category;
+    return `<div class="production-resource-tree-folder production-category-${category}${isEmpty ? ' is-empty' : ''}" role="treeitem" aria-level="1" aria-label="${label}" aria-expanded="${open}" aria-selected="${selected && !resourceSelected}" data-folder="${category}" data-tree-key="${category}" tabindex="-1">
+      <div class="production-resource-folder-row ${selected ? 'active' : ''}">
+        <button class="production-resource-tree-toggle" tabindex="-1" title="${query ? '搜索时自动展开' : `${open ? '收起' : '展开'}${label}`}" aria-label="${open ? '收起' : '展开'}${label}" ${query || isEmpty ? 'disabled' : ''} onclick="setProductionResourceFolder('${category}',${open})">${svg(open ? 'chevD' : 'chevR')}</button>
+        <button class="production-resource-folder-select" tabindex="-1" onclick="${isEmpty ? `newProductionResource('${category}')` : `setProductionResourceCategory('${category}')`}">${svg(productionCategoryIcons[category])}<span>${label}</span><small>${query ? `${group.length}/${total}` : total}</small></button>
+        <button class="production-resource-tree-add" title="新建${label}" aria-label="新建${label}" onclick="newProductionResource('${category}')">${svg('plus')}</button>
+      </div>
+      ${isEmpty ? '' : `<div class="production-resource-tree-children ${open ? '' : 'hidden'}" role="group">${group.map(item => {
+        const active = productionSelected?.type === item.resource_type && productionSelected?.item?.id === item.id;
+        return productionResourceImageTree(item,active,query);
+      }).join('')}</div>`}
+    </div>`;
+  };
+  const entries = Object.entries(productionCategoryLabels);
+  const populated = entries.filter(([category]) => query || productionResourceCategory === category || allItems.some(item => item.category === category));
+  const emptyFolders = entries.filter(([category]) => !query && productionResourceCategory !== category && !allItems.some(item => item.category === category));
+  const wasEmptyOpen = !!host.querySelector('.production-empty-folders[open]');
+  const emptyBlock = emptyFolders.length ? `<details class="production-empty-folders"${wasEmptyOpen ? ' open' : ''}><summary>＋ 添加其他分类（${emptyFolders.map(([, l]) => l).join(' / ')}）</summary>${emptyFolders.map(entry => renderFolder(entry, true)).join('')}</details>` : '';
   host.innerHTML = `<button class="production-resource-tree-all ${productionResourceCategory === 'all' ? 'active' : ''}" role="treeitem" aria-level="1" aria-selected="${productionResourceCategory === 'all' && !resourceSelected}" data-tree-key="all" tabindex="-1" onclick="setProductionResourceCategory('all')">${svg('book')}<span>全部资源</span><small>${allItems.length}</small></button>` +
-    Object.entries(productionCategoryLabels).map(([category, label]) => {
-      const group = items.filter(item => item.category === category);
-      if (query && !group.length) return '';
-      const total = allItems.filter(item => item.category === category).length;
-      const open = !!query || !collapsed.has(category);
-      const selected = productionResourceCategory === category;
-      return `<div class="production-resource-tree-folder production-category-${category}" role="treeitem" aria-level="1" aria-label="${label}" aria-expanded="${open}" aria-selected="${selected && !resourceSelected}" data-folder="${category}" data-tree-key="${category}" tabindex="-1">
-        <div class="production-resource-folder-row ${selected ? 'active' : ''}">
-          <button class="production-resource-tree-toggle" tabindex="-1" title="${query ? '搜索时自动展开' : `${open ? '收起' : '展开'}${label}`}" aria-label="${open ? '收起' : '展开'}${label}" ${query ? 'disabled' : ''} onclick="setProductionResourceFolder('${category}',${open})">${svg(open ? 'chevD' : 'chevR')}</button>
-          <button class="production-resource-folder-select" tabindex="-1" onclick="setProductionResourceCategory('${category}')">${svg(productionCategoryIcons[category])}<span>${label}</span><small>${query ? `${group.length}/${total}` : total}</small></button>
-          <button class="production-resource-tree-add" title="新建${label}" aria-label="新建${label}" onclick="newProductionResource('${category}')">${svg('plus')}</button>
-        </div>
-        <div class="production-resource-tree-children ${open ? '' : 'hidden'}" role="group">${group.map(item => {
-          const active = productionSelected?.type === item.resource_type && productionSelected?.item?.id === item.id;
-          return productionResourceImageTree(item,active,query);
-        }).join('')}</div>
-      </div>`;
-    }).join('') + (query && !items.length ? `<div class="production-empty">${svg('search')}<span>没有匹配的资源</span></div>` : '');
-  const treeItems = [...host.querySelectorAll('[role="treeitem"]')].filter(item => !item.closest('.production-resource-tree-children.hidden'));
+    populated.map(entry => renderFolder(entry, false)).join('') + emptyBlock + (query && !items.length ? `<div class="production-empty">${svg('search')}<span>没有匹配的资源</span></div>` : '');
+  const treeItems = [...host.querySelectorAll('[role="treeitem"]')].filter(item => !item.closest('.production-resource-tree-children.hidden') && !item.closest('.production-empty-folders:not([open])'));
   const focus = treeItems.find(item => item.dataset.treeKey === focusKey);
   const selected = treeItems.find(item => item.getAttribute('aria-selected') === 'true' && item.getAttribute('aria-level') === '2') ||
     treeItems.find(item => item.getAttribute('aria-selected') === 'true');
-  (focus || selected || treeItems[0]).tabIndex = 0;
+  if (focus || selected || treeItems[0]) (focus || selected || treeItems[0]).tabIndex = 0;
   if (focus) focus.focus({ preventScroll: true });
   host.scrollTop = scroll;
 }
@@ -6826,13 +7282,177 @@ function toggleStoryPlanCollapsed(id) {
   renderStoryPlan();
 }
 
+function storyPlanStatusTone(status) {
+  return ({ committed: "pill-ok", abandoned: "pill-muted", planned: "pill-plan" })[status] || "pill-plan";
+}
+
+function storyPlanRealizationToneClass(item, chapterId = null) {
+  const current = storyPlanRealizationAt(item, chapterId);
+  const st = current?.status;
+  if (st === "realized") return "pill-ok";
+  if (st === "deviated") return "pill-danger";
+  if (st === "partial") return "pill-warn";
+  if (item.chapter_id || (item.realizations || []).length) return "pill-warn-lite";
+  return "pill-muted";
+}
+
+function storyPlanRowTone(item, chapterId = null) {
+  if (item.status === "abandoned") return "tone-abandoned";
+  const current = storyPlanRealizationAt(item, chapterId);
+  if (current?.status === "deviated") return "tone-deviated";
+  if (current?.status === "realized") return "tone-realized";
+  if (current?.status === "partial") return "tone-attention";
+  if (item.status === "committed") return "tone-committed";
+  return "tone-neutral";
+}
+
 function storyPlanMatchesFilter(item, filter = storyPlanFilter) {
   if (filter === "all") return true;
   if (filter === "volume") return ["volume", "arc"].includes(item.node_type);
   if (filter === "thread") return ["subplot", "foreshadow"].includes(item.node_type);
   if (filter === "deviated") return (item.realizations || []).some(row => row.source_current && row.status === "deviated");
+  if (filter === "realized") return (item.realizations || []).some(row => row.source_current && row.status === "realized");
   if (filter === 'pending') return ['pending','partial','deviated'].includes(storyPlanRealizationAt(item, storyPlanLocateChapterId)?.status || 'pending');
   return item.node_type === filter;
+}
+
+function toggleStoryPlanBatch(force) {
+  storyPlanBatchMode = force == null ? !storyPlanBatchMode : !!force;
+  if (!storyPlanBatchMode) storyPlanBatchSelected.clear();
+  renderStoryPlan();
+}
+
+function toggleStoryPlanBatchItem(id) {
+  if (storyPlanBatchSelected.has(id)) storyPlanBatchSelected.delete(id);
+  else storyPlanBatchSelected.add(id);
+  renderStoryPlan();
+}
+
+function selectAllStoryPlanBatch(ids) {
+  const allSelected = ids.length > 0 && ids.every(id => storyPlanBatchSelected.has(id));
+  if (allSelected) ids.forEach(id => storyPlanBatchSelected.delete(id));
+  else ids.forEach(id => storyPlanBatchSelected.add(id));
+  renderStoryPlan();
+}
+
+async function batchStoryPlanSetStatus(status) {
+  const targets = storyPlanNodes.filter(item => storyPlanBatchSelected.has(item.id) && item.status !== status);
+  if (!targets.length) { showToast("所选规划已是该状态", ""); return; }
+  try {
+    for (const item of targets) {
+      await api(`/api/story-plan/${item.id}`, { method: "PUT", body: { status, expected_revision: item.revision } });
+    }
+    toggleStoryPlanBatch(false);
+    await loadStoryPlan();
+    showToast(`已更新 ${targets.length} 条规划为「${storyPlanStatusLabels[status]}」`, "ok");
+  } catch (e) { showToast(e.message, "err"); await loadStoryPlan(); }
+}
+
+async function batchStoryPlanAbandon() {
+  const targets = storyPlanNodes.filter(item => storyPlanBatchSelected.has(item.id) && item.status !== "abandoned");
+  if (!targets.length) return;
+  if (!await askCard({ title: `放弃所选 ${targets.length} 条规划？`, msg: "会连同子分支一起归入废案，保留版本和恢复入口。", okText: "确认放弃", danger: true })) return;
+  try {
+    for (const item of targets) {
+      const latest = storyPlanNodes.find(n => n.id === item.id);
+      if (!latest || latest.status === "abandoned") continue;
+      await api(`/api/story-plan/${item.id}`, { method: "DELETE", body: { expected_revision: latest.revision } });
+    }
+    toggleStoryPlanBatch(false);
+    await loadStoryPlan();
+    showToast(`已放弃 ${targets.length} 条规划`, "ok");
+  } catch (e) { showToast(e.message, "err"); await loadStoryPlan(); }
+}
+
+function batchStoryPlanHandoffAI() {
+  const targets = storyPlanNodes.filter(item => storyPlanBatchSelected.has(item.id));
+  if (!targets.length) return;
+  const lines = targets.map(item => `- [${storyPlanTypeLabels[item.node_type] || item.node_type}] ${item.title}：${item.goal || item.summary || "无摘要"}`);
+  agentSelection = {
+    context_kind: "canvas_batch",
+    work_id: currentWorkId,
+    title: `已选 ${targets.length} 条规划`,
+    text: `[作者计划批量引用（${targets.length} 条 / 尚未发生）]\n${lines.join("\n")}`,
+  };
+  renderAgentSelection();
+  toggleStoryPlanBatch(false);
+  openProductionAI();
+}
+
+function renderStoryPlanBatchBar(visibleIds) {
+  const bar = $("storyPlanBatchBar");
+  if (!bar) return;
+  if (!storyPlanBatchMode || productionSection !== "plan" || storyPlanView === "sandbox") {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  const count = storyPlanBatchSelected.size;
+  bar.classList.remove("hidden");
+  bar.innerHTML = `<span>已选 <b>${count}</b> 条</span>
+    <button onclick="selectAllStoryPlanBatch(${JSON.stringify(visibleIds)})">全选 / 反选</button>
+    <button ${count ? "" : "disabled"} onclick="batchStoryPlanSetStatus('committed')">确定采用</button>
+    <button ${count ? "" : "disabled"} onclick="batchStoryPlanSetStatus('planned')">改回规划中</button>
+    <button class="btn-primary" ${count ? "" : "disabled"} onclick="batchStoryPlanHandoffAI()">交给 AI</button>
+    <button class="danger-link" ${count ? "" : "disabled"} onclick="batchStoryPlanAbandon()">放弃</button>
+    <button onclick="toggleStoryPlanBatch(false)">取消</button>`;
+}
+
+function onStoryPlanDragStart(event, planId) {
+  if (storyPlanBatchMode || storyPlanShowArchive) { event.preventDefault(); return; }
+  storyPlanDragId = planId;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", String(planId));
+  event.currentTarget.classList.add("dragging");
+}
+
+function onStoryPlanDragOver(event, targetId) {
+  if (!storyPlanDragId || storyPlanDragId === targetId) return;
+  const dragged = storyPlanNodes.find(n => n.id === storyPlanDragId);
+  const target = storyPlanNodes.find(n => n.id === targetId);
+  if (!dragged || !target || (dragged.parent_id ?? null) !== (target.parent_id ?? null)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  const rect = event.currentTarget.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  event.currentTarget.classList.toggle("drag-over-top", !after);
+  event.currentTarget.classList.toggle("drag-over-bottom", after);
+}
+
+function onStoryPlanDragLeave(event) {
+  event.currentTarget.classList.remove("drag-over-top", "drag-over-bottom");
+}
+
+function onStoryPlanDragEnd(event) {
+  storyPlanDragId = null;
+  document.querySelectorAll(".story-plan-route-row.dragging, .story-plan-route-row.drag-over-top, .story-plan-route-row.drag-over-bottom")
+    .forEach(el => el.classList.remove("dragging", "drag-over-top", "drag-over-bottom"));
+}
+
+async function onStoryPlanDrop(event, targetId) {
+  event.preventDefault();
+  const draggedId = storyPlanDragId;
+  const rect = event.currentTarget.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  onStoryPlanDragEnd(event);
+  if (!draggedId || draggedId === targetId) return;
+  const dragged = storyPlanNodes.find(n => n.id === draggedId);
+  const target = storyPlanNodes.find(n => n.id === targetId);
+  if (!dragged || !target || (dragged.parent_id ?? null) !== (target.parent_id ?? null)) return;
+  const parentId = dragged.parent_id ?? null;
+  const siblings = storyPlanChildren(parentId).map(n => n.id);
+  const fromIdx = siblings.indexOf(draggedId);
+  if (fromIdx < 0) return;
+  siblings.splice(fromIdx, 1);
+  let toIdx = siblings.indexOf(targetId);
+  if (toIdx < 0) return;
+  if (after) toIdx += 1;
+  siblings.splice(toIdx, 0, draggedId);
+  try {
+    await api(`/api/works/${currentWorkId}/story-plan/reorder`, { body: { parent_id: parentId, ids: siblings } });
+    await loadStoryPlan();
+    showToast("规划顺序已更新", "ok");
+  } catch (e) { showToast("排序失败：" + e.message, "err"); }
 }
 
 function storyPlanRouteRows(parentId = null, depth = 0, visited = new Set(), matches = null) {
@@ -6845,10 +7465,21 @@ function storyPlanRouteRows(parentId = null, depth = 0, visited = new Set(), mat
     const childHtml = expanded ? storyPlanRouteRows(item.id, depth + 1, nextVisited, matches) : "";
     const current = productionSelected?.type === "story_plan" ? item.id === productionSelected.item.id
       : item.chapter_id && item.chapter_id === (storyPlanLocateChapterId || productionChapterId);
-    const row = visible ? `<div class="story-plan-route-row ${current ? "current" : ""}" style="--plan-depth:${Math.min(depth, 6)}">
+    const selected = storyPlanBatchSelected.has(item.id);
+    const tone = storyPlanRowTone(item, storyPlanLocateChapterId);
+    const hasRealization = !!(item.chapter_id || item.realizations?.length);
+    const badges = `<span class="plan-badges"><span class="status-pill ${storyPlanStatusTone(item.status)}">${esc(storyPlanStatusLabels[item.status] || item.status)}</span>${hasRealization ? `<span class="status-pill ${storyPlanRealizationToneClass(item, storyPlanLocateChapterId)}">${esc(storyPlanRealizationLabel(item, storyPlanLocateChapterId))}</span>` : ""}</span>`;
+    const dragAttrs = !storyPlanBatchMode && !storyPlanShowArchive
+      ? `draggable="true" ondragstart="onStoryPlanDragStart(event,${item.id})" ondragover="onStoryPlanDragOver(event,${item.id})" ondragleave="onStoryPlanDragLeave(event)" ondrop="onStoryPlanDrop(event,${item.id})" ondragend="onStoryPlanDragEnd(event)"`
+      : "";
+    const row = visible ? `<div class="story-plan-route-row ${tone} ${current ? "current" : ""} ${selected ? "batch-selected" : ""}" style="--plan-depth:${Math.min(depth, 6)}" data-plan-id="${item.id}" data-parent-id="${item.parent_id ?? ""}" data-plan-chapter="${item.chapter_id || ""}" ${dragAttrs}>
+      ${storyPlanBatchMode ? `<button class="batch-check-btn" onclick="toggleStoryPlanBatchItem(${item.id})" aria-label="选择${esc(item.title)}">${selected ? svg("check") : ""}</button>` : `<span class="plan-drag-handle" title="拖动调整同级顺序" aria-hidden="true">${svg("grip")}</span>`}
       ${children.length ? `<button class="ic story-plan-route-toggle" onclick="toggleStoryPlanCollapsed(${item.id})" title="${expanded ? "收起" : "展开"}">${expanded ? "⌄" : "›"}</button>` : '<span class="story-plan-route-toggle"></span>'}
-      <button class="story-plan-route-main" onclick="inspectStoryPlan(${item.id})"><small>${esc(storyPlanTypeLabels[item.node_type] || item.node_type)}</small><b>${esc(item.title)}</b><span>${esc(item.summary || item.goal || "")}</span></button>
-      <span class="story-plan-route-status">${esc(storyPlanStatusLabels[item.status] || item.status)}${item.chapter_id || item.realizations?.length ? " · " + esc(storyPlanRealizationLabel(item)) : ""}</span>
+      <button class="story-plan-route-main" onclick="${storyPlanBatchMode ? `toggleStoryPlanBatchItem(${item.id})` : `inspectStoryPlan(${item.id})`}">
+        <small>${esc(storyPlanTypeLabels[item.node_type] || item.node_type)}</small>
+        <span class="story-plan-route-heading"><b>${esc(item.title)}</b>${badges}</span>
+        <span class="story-plan-route-desc">${esc(item.summary || item.goal || "")}</span>
+      </button>
       <button class="ic" onclick="moveStoryPlan(${item.id},'up')" title="上移同级规划">${svg("chevU")}</button><button class="ic" onclick="moveStoryPlan(${item.id},'down')" title="下移同级规划">${svg("chevD")}</button>
     </div>` : "";
     return row + childHtml;
@@ -6861,18 +7492,29 @@ function renderStoryPlan() {
   const visibleNodes = storyPlanNodes.filter(item => storyPlanShowArchive ? item.status === "abandoned" : item.status !== "abandoned");
   $("storyPlanCount").textContent = `${visibleNodes.length} 项`;
   $("storyPlanTree").innerHTML = storyPlanTreeRows(null, 0, new Set(), matches) || `<div class="production-empty compact"><span>${matches ? "没有匹配的计划" : storyPlanShowArchive ? "暂无废案" : "尚无正式规划"}</span></div>`;
+  const isSandbox = storyPlanView === "sandbox";
   $("storyPlanRouteBtn")?.classList.toggle("active", storyPlanView === "route");
   $("storyPlanCardBtn")?.classList.toggle("active", storyPlanView === "cards");
+  $("storyPlanSandboxBtn")?.classList.toggle("active", isSandbox);
+  $("storyPlanBatchBtn")?.classList.toggle("active", storyPlanBatchMode);
+  $("storyPlanBatchBtn")?.classList.toggle("hidden", isSandbox || storyPlanShowArchive);
   $("storyPlanArchiveBtn")?.classList.toggle("active", storyPlanShowArchive);
+  $("storyPlanArchiveBtn")?.classList.toggle("hidden", isSandbox);
   $("storyPlanTreeNewBtn")?.classList.toggle("hidden", storyPlanShowArchive);
-  $("storyPlanNewType")?.classList.toggle("hidden", storyPlanShowArchive);
+  $("storyPlanNewType")?.classList.toggle("hidden", storyPlanShowArchive || isSandbox);
+  $("storyPlanFilterSelect")?.classList.toggle("hidden", isSandbox);
+  $("storyPlanSearch")?.closest(".story-plan-inline-search")?.classList.toggle("hidden", isSandbox);
+  $("storyPlanBoard")?.classList.toggle("hidden", isSandbox);
+  $("storyPlanSandboxHost")?.classList.toggle("hidden", !isSandbox);
+  $("storyPlanWorkspace")?.classList.toggle("is-sandbox-view", isSandbox);
+  syncStoryPlanTreeVisibility();
   const items = visibleNodes.filter(item => storyPlanMatchesFilter(item) && (!matches || matches.has(item.id)));
   const covered = new Set(visibleNodes.filter(item => item.chapter_id).map(item => item.chapter_id));
   const deviations = visibleNodes.filter(item => (item.realizations || []).some(row => row.source_current && row.status === "deviated")).length;
-  $("storyPlanHealth").classList.toggle("hidden", storyPlanShowArchive);
+  $("storyPlanHealth").classList.toggle("hidden", storyPlanShowArchive || isSandbox);
   const filters = [
     ["all", "全部规划"], ["book", "总纲"], ["volume", "卷 / 阶段"], ["chapter", "章节"],
-    ["thread", "支线 / 伏笔"], ["pending", "待处理"], ["deviated", "已偏离"],
+    ["thread", "支线 / 伏笔"], ["pending", "待核对"], ["deviated", "已偏离"], ["realized", "已实现"],
   ];
   $("storyPlanFilterSelect").innerHTML = filters.map(([key, label]) =>
     `<option value="${key}" ${storyPlanFilter === key ? "selected" : ""}>${label} (${visibleNodes.filter(item => storyPlanMatchesFilter(item, key)).length})</option>`).join("");
@@ -6887,25 +7529,49 @@ function renderStoryPlan() {
   const cardHtml = item => {
     const body = item.context_summary || item.summary || item.goal || item.detail || "尚未填写内容";
     const realized = storyPlanRealizationAt(item, currentChapter);
-    return `<button class="story-plan-card type-${item.node_type} ${item.status === "abandoned" ? "abandoned" : ""} ${item.chapter_id === currentChapter ? "current" : ""}" onclick="inspectStoryPlan(${item.id})">
-      <span class="story-plan-card-head"><span>${esc(storyPlanTypeLabels[item.node_type] || item.node_type)}</span><small>${esc(storyPlanStatusLabels[item.status] || item.status)}</small></span>
+    const tone = storyPlanRowTone(item, currentChapter);
+    const selected = storyPlanBatchSelected.has(item.id);
+    return `<button class="story-plan-card type-${item.node_type} ${tone} ${item.status === "abandoned" ? "abandoned" : ""} ${item.chapter_id === currentChapter ? "current" : ""} ${selected ? "batch-selected" : ""}" data-plan-chapter="${item.chapter_id || ""}" onclick="${storyPlanBatchMode ? `toggleStoryPlanBatchItem(${item.id})` : `inspectStoryPlan(${item.id})`}">
+      <span class="story-plan-card-head">
+        ${storyPlanBatchMode ? `<span class="batch-check" aria-hidden="true">${selected ? svg("check") : ""}</span>` : ""}
+        <span>${esc(storyPlanTypeLabels[item.node_type] || item.node_type)}</span>
+        <span class="status-pill ${storyPlanStatusTone(item.status)}">${esc(storyPlanStatusLabels[item.status] || item.status)}</span>
+      </span>
       <b>${esc(item.title)}</b><p>${esc(body)}</p>
-      <span class="story-plan-card-meta">${item.chapter_title ? `第${item.chapter_ord || "?"}章` : "未关联章节"}<i>${esc(storyPlanPolicyLabels[item.context_policy] || item.context_policy)}</i>${realized ? `<i>${esc({pending:"待核对",partial:"部分实现",realized:"已实现",deviated:"已偏离"}[realized.status] || realized.status)}</i>` : ""}</span>
+      <span class="story-plan-card-meta">${item.chapter_title ? `第${item.chapter_ord || "?"}章` : "未关联章节"}<i>${esc(storyPlanPolicyLabels[item.context_policy] || item.context_policy)}</i>${realized || item.chapter_id ? `<span class="status-pill ${storyPlanRealizationToneClass(item, currentChapter)}">${esc(storyPlanRealizationLabel(item, currentChapter))}</span>` : ""}</span>
     </button>`;
   };
-  $("storyPlanBoard").innerHTML = items.length ? (storyPlanView === "cards"
-    ? `<div class="story-plan-grid">${items.slice(0, 200).map(cardHtml).join("")}</div>${items.length > 200 ? `<p class="set-hint">只显示前 200 项，请使用搜索或分类缩小范围。</p>` : ""}`
-    : `<div class="story-plan-route">${storyPlanRouteRows(null, 0, new Set(), matches)}</div>`)
-    : `<div class="production-empty guide-empty">${svg("nodes")}<b>${storyPlanShowArchive ? "暂无废案" : visibleNodes.length ? "这个分类还没有规划" : "还没有故事方向"}</b>${storyPlanShowArchive ? "" : visibleNodes.length ? '<button onclick="newStoryPlanNode()">新建计划</button>' : `<div class="guide-empty-actions"><button onclick="runWritingGuideIntent('create_book_plan')">AI 整理总纲</button><button onclick="openOutlineSandbox()">先剧情推演</button><button onclick="jumpWritingGuideStage('editor')">直接写</button></div>`}</div>`;
+  if (!isSandbox) {
+    $("storyPlanBoard").innerHTML = items.length ? (storyPlanView === "cards"
+      ? `<div class="story-plan-grid">${items.slice(0, 200).map(cardHtml).join("")}</div>${items.length > 200 ? `<p class="set-hint">只显示前 200 项，请使用搜索或分类缩小范围。</p>` : ""}`
+      : `<div class="story-plan-route">${storyPlanRouteRows(null, 0, new Set(), matches)}</div>`)
+      : `<div class="production-empty guide-empty">${svg("nodes")}<b>${storyPlanShowArchive ? "暂无废案" : visibleNodes.length ? "这个分类还没有规划" : "还没有故事方向"}</b>${storyPlanShowArchive ? "" : visibleNodes.length ? '<button onclick="newStoryPlanNode()">新建计划</button>' : `<div class="guide-empty-actions"><button class="btn-primary" onclick="runWritingGuideIntent('create_book_plan')">AI 整理总纲</button><button onclick="setStoryPlanView('sandbox')">先剧情推演</button><button onclick="jumpWritingGuideStage('editor')">直接写</button></div>`}</div>`;
+  }
+  renderStoryPlanBatchBar(items.map(item => item.id));
   applyIcons();
   $('storyPlanTree').scrollTop = scroll.tree;
   $('storyPlanWorkspace').scrollTop = scroll.board;
 }
 
-function setStoryPlanView(view) {
-  storyPlanView = view === "cards" ? "cards" : "route";
+async function setStoryPlanView(view) {
+  const next = ["cards", "sandbox"].includes(view) ? view : "route";
+  if (storyPlanView === "sandbox" && next !== "sandbox" && sandboxMountedIn === "embedded") {
+    if (currentSandbox && !await flushSandboxSave()) { showToast("沙盘尚未保存，暂不能切换", "err"); return; }
+    mountSandboxShell("overlay");
+  }
+  if (next === "sandbox" && productionSelected) {
+    if (!await closeProductionInspector()) return;
+  }
+  storyPlanView = next;
   localStorage.setItem("storyPlanView", storyPlanView);
-  renderStoryPlan();
+  if (next === "sandbox") {
+    storyPlanBatchMode = false; storyPlanBatchSelected.clear();
+    mountSandboxShell("embedded");
+    renderStoryPlan();
+    try { await loadOrInitWorkSandbox(); } catch (e) { showToast("沙盘加载失败：" + e.message, "err"); }
+  } else {
+    renderStoryPlan();
+  }
 }
 
 async function toggleStoryPlanArchive() {
@@ -6973,7 +7639,7 @@ function storyPlanRealizationHtml(item) {
 
 function storyPlanForm(item) {
   return `<div class="production-inspector-form story-plan-form" oninput="if(event.target.id!=='storyPlanLinkSearch')queueStoryPlanSave()" onchange="queueStoryPlanSave()">
-    <div class="story-plan-inspector-state"><span>${esc(storyPlanStatusLabels[item.status] || item.status)}</span><span>${esc(storyPlanRealizationLabel(item))}</span></div>
+    <div class="story-plan-inspector-state"><span class="status-pill ${storyPlanStatusTone(item.status)}">${esc(storyPlanStatusLabels[item.status] || item.status)}</span><span class="status-pill ${storyPlanRealizationToneClass(item, storyPlanLocateChapterId)}">${esc(storyPlanRealizationLabel(item, storyPlanLocateChapterId))}</span></div>
     <label>标题<input id="storyPlanTitle" maxlength="240" value="${esc(item.title || "")}" placeholder="例如：第一卷 · 失踪案"></label>
     <label>摘要<textarea id="storyPlanSummary">${esc(item.summary || "")}</textarea></label>
     <label>写作目标<textarea id="storyPlanGoal">${esc(item.goal || "")}</textarea></label>
@@ -6999,7 +7665,7 @@ function storyPlanForm(item) {
     </details>
     ${storyPlanRealizationHtml(item)}
     <div class="production-inspector-actions story-plan-actions">
-      <button class="btn-primary" onclick="saveStoryPlanFromInspector()">${item.id ? "保存" : "创建规划"}</button>
+      <button id="inspectorPrimarySaveBtn" class="${item.id ? "btn-soft" : "btn-primary"}" onclick="saveStoryPlanFromInspector()">${item.id ? "立即同步" : "创建规划"}</button>
       ${item.id ? `<button onclick="handoffStoryPlanToAI(${item.id})">交给 AI</button><button onclick="runWritingQualityReview('plan',${item.id})">规划体检</button>
       <details class="story-plan-action-menu"><summary aria-label="更多规划操作" title="更多规划操作">${svg("more")}</summary><div class="story-plan-action-list">
         <button onclick="openSandboxFromStoryPlan(${item.id})">从当前规划推演</button>
@@ -7162,8 +7828,18 @@ async function openSandboxFromStoryPlan(planId) {
     $("sandboxConflictCopyBtn")?.classList.add("hidden");
     sandboxList = await api(`/api/works/${currentWorkId}/sandboxes`, { method: "GET" });
     selectedSandboxNodeId = id;
-    $("outlineOverlay").classList.remove("hidden");
+    if ($("app")?.classList.contains("production-open") && productionSection === "plan") {
+      await closeProductionInspector();
+      storyPlanView = "sandbox";
+      localStorage.setItem("storyPlanView", "sandbox");
+      mountSandboxShell("embedded");
+      renderStoryPlan();
+    } else {
+      mountSandboxShell("overlay");
+      $("outlineOverlay").classList.remove("hidden");
+    }
     renderSandboxList(); renderOutlineSandbox(); renderSandboxInspector();
+    fitSandbox(.85);
   } catch (e) { showToast(e.message, "err"); }
 }
 
@@ -7173,9 +7849,18 @@ async function viewStoryPlanSourceSandbox(planId) {
     const plan = await api(`/api/story-plan/${planId}`, { method: "GET" });
     if (!plan.source_sandbox_id) return;
     sandboxList = await api(`/api/works/${currentWorkId}/sandboxes`, { method: "GET" });
+    if ($("app")?.classList.contains("production-open") && productionSection === "plan") {
+      await closeProductionInspector();
+      storyPlanView = "sandbox";
+      localStorage.setItem("storyPlanView", "sandbox");
+      mountSandboxShell("embedded");
+      renderStoryPlan();
+    } else {
+      mountSandboxShell("overlay");
+      $("outlineOverlay").classList.remove("hidden");
+    }
     await loadOutlineSandbox(plan.source_sandbox_id);
     selectedSandboxNodeId = plan.source_node_id;
-    $("outlineOverlay").classList.remove("hidden");
     renderOutlineSandbox(); renderSandboxInspector();
   } catch (e) { showToast(e.message, "err"); }
 }
@@ -7184,6 +7869,7 @@ async function inspectStoryPlan(planId) {
   const item = storyPlanNodes.find(row => row.id === planId);
   if (!item) return;
   if (productionSelected && (productionSelected.type !== "story_plan" || productionSelected.item?.id !== planId)) {
+    pushCanvasNavHistory(productionSelected);
     if (!await closeProductionInspector()) return;
   }
   productionSelected = { type: "story_plan", item };
@@ -7387,7 +8073,7 @@ function productionStateDiffs(data) {
     _reader_known: "读者已知", _character_knowledge: "人物认知",
     _secrecy: "保密边界", _reader_state: "读者侧状态",
   };
-  const collect = (kind, beforeItems, afterItems, stateOf) => {
+  const collect = (kind, beforeItems, afterItems, stateOf, evidenceOf) => {
     const beforeById = new Map((beforeItems || []).map(item => [item.id, item]));
     (afterItems || []).forEach(item => {
       const before = stateOf(beforeById.get(item.id)) || {};
@@ -7400,21 +8086,30 @@ function productionStateDiffs(data) {
         changes.push({ label: knowledgeLabels[key] || productionStateLabels[key] || key,
           before: oldValue || "未记录", after: newValue || "已清除" });
       });
-      if (changes.length) rows.push({ kind, id: item.id, name: item.name, changes });
+      if (changes.length) {
+        const ev = evidenceOf(item) || {};
+        rows.push({ kind, id: item.id, name: item.name, changes,
+          evidence: ev.evidence || "", evidence_start: ev.evidence_start, evidence_end: ev.evidence_end });
+      }
     });
   };
-  collect("character", data.before?.characters, data.after?.characters, item => item?.current_state);
-  collect("card", data.before?.cards, data.after?.cards, item => item?.current_state?.state);
+  collect("character", data.before?.characters, data.after?.characters, item => item?.current_state, item => item?.state_version);
+  collect("card", data.before?.cards, data.after?.cards, item => item?.current_state?.state, item => item?.current_state);
   return rows;
 }
 
 function productionDiffRows(data) {
   return productionStateDiffs(data).map(item => `
-    <button class="production-node-row production-diff-row" onclick="${item.kind === "character" ? `inspectProductionCharacter(${item.id},'after')` : `inspectProductionCard(${item.id},'after')`}">
+    <div class="production-node-row production-diff-row" role="button" tabindex="0"
+         onclick="${item.kind === "character" ? `inspectProductionCharacter(${item.id},'after')` : `inspectProductionCard(${item.id},'after')`}"
+         onkeydown="if(!event.isComposing&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click()}">
       <span>${svg(item.kind === "character" ? "users" : "refresh")}</span>
-      <span class="production-node-row-copy"><b>${esc(item.name)}</b>${item.changes.slice(0, 4).map(change =>
-        `<small><strong>${esc(change.label)}</strong>：${esc(change.before)} → ${esc(change.after)}</small>`).join("")}</span>
-    </button>`).join("");
+      <span class="production-node-row-copy">
+        <span class="production-diff-head"><b>${esc(item.name)}</b>${Number.isInteger(item.evidence_start) ? `<button type="button" class="diff-evidence-btn" onclick="event.stopPropagation();jumpToProductionEvidence(${item.evidence_start},${item.evidence_end})" title="跳回正文原句">定位原文</button>` : ""}</span>
+        ${item.changes.slice(0, 4).map(change =>
+          `<small><strong>${esc(change.label)}</strong>：<span class="diff-old-val">${esc(change.before)}</span> → <mark class="diff-new-val">${esc(change.after)}</mark></small>`).join("")}
+      </span>
+    </div>`).join("");
 }
 
 function productionNodeRow({ icon = "book", title, summary, onclick = "", extra = "" }) {
@@ -7423,31 +8118,132 @@ function productionNodeRow({ icon = "book", title, summary, onclick = "", extra 
   </button>`;
 }
 
-function productionDefaultLayout() {
-  return { nodes: {
-    rules: { x: 44, y: 34 }, before: { x: 44, y: 286 }, scenes: { x: 430, y: 118 },
-    changes: { x: 920, y: 34 }, after: { x: 920, y: 326 },
-  }};
+function renderCharacterFlowGraph(data) {
+  const scenes = data.scenes || [];
+  const beforeChars = data.before?.characters || [];
+  const afterChars = data.after?.characters || [];
+  const beforeById = new Map(beforeChars.map(c => [c.id, c]));
+  const allChars = afterChars.length ? afterChars : beforeChars;
+  const diffs = productionStateDiffs(data);
+  const charDiffs = new Map(diffs.filter(d => d.kind === "character").map(d => [d.id, d]));
+  const cardDiffs = diffs.filter(d => d.kind === "card");
+  const proposals = (data.proposals || []).filter(item => item.status === "pending" || item.is_stale);
+  const impacts = data.impacts || [];
+  const rules = (data.after?.cards || []).filter(item => item.category === "rule");
+  const charScenesMap = new Map();
+  const matchedSceneIds = new Set();
+  allChars.forEach(char => {
+    const matched = scenes.filter(scene => {
+      const refIds = (scene.refs?.character_ids || []).map(Number);
+      if (refIds.includes(char.id)) return true;
+      if (!refIds.length && char.name && char.name.length >= 2) {
+        const hay = `${scene.title || ""} ${scene.summary || ""} ${scene.goal || ""} ${scene.conflict || ""} ${scene.outcome || ""}`;
+        return hay.includes(char.name);
+      }
+      return false;
+    });
+    matched.forEach(s => matchedSceneIds.add(s.id));
+    charScenesMap.set(char.id, matched);
+  });
+  const activeChars = [];
+  const idleChars = [];
+  allChars.forEach(char => {
+    const beforeBrief = productionStateBrief(beforeById.get(char.id)?.current_state);
+    const afterBrief = productionStateBrief(char.current_state);
+    const hasDiff = charDiffs.has(char.id);
+    const hasScenes = (charScenesMap.get(char.id) || []).length > 0;
+    const hasPending = proposals.some(p => p.target_id === char.id && (p.category === "character" || (p.proposal_type || "").includes("character")));
+    if (hasScenes || hasDiff || hasPending || beforeBrief !== "暂无状态" || afterBrief !== "暂无状态") {
+      activeChars.push(char);
+    } else {
+      idleChars.push(char);
+    }
+  });
+  const shownChars = activeChars.length ? activeChars : idleChars.slice(0, 4);
+  const hiddenIdle = activeChars.length ? idleChars : idleChars.slice(4);
+  const charPortrait = char => {
+    const imgs = typeof imagesForProductionResource === "function" ? imagesForProductionResource("character", char.id) : [];
+    const cover = imgs.find(img => img.selected) || imgs[0];
+    if (cover) return `<span class="char-flow-avatar"><img data-resource-image="${cover.id}" alt=""></span>`;
+    return `<span class="char-flow-avatar">${esc(entityInitial(char))}</span>`;
+  };
+  const lanesHtml = shownChars.map(char => {
+    const beforeItem = beforeById.get(char.id);
+    const beforeText = productionStateBrief(beforeItem?.current_state);
+    const afterText = productionStateBrief(char.current_state);
+    const diff = charDiffs.get(char.id);
+    const charScenes = charScenesMap.get(char.id) || [];
+    const hasChange = !!diff;
+    const beforeHtml = `<button class="production-node char-flow-card char-flow-before" data-flow-role="before" onclick="inspectProductionCharacter(${char.id},'before')">
+      <span class="char-flow-person">${charPortrait(char)}<span><b>${esc(char.name)}</b><small>${esc(char.summary || "人物")}</small></span></span>
+      <span class="char-flow-state">${beforeText === "暂无状态" ? "<em>章前未记录</em>" : esc(beforeText)}</span>
+    </button>`;
+    const scenesHtml = charScenes.length
+      ? charScenes.map((scene, idx) => {
+          const order = scenes.indexOf(scene) + 1;
+          return `<button class="production-node char-flow-card char-flow-scene" data-flow-role="scene" data-flow-idx="${idx}" onclick="inspectProductionScene(${scene.id})">
+            <span class="char-flow-scene-head"><span class="production-scene-order">${order}</span><b>${esc(scene.title)}</b></span>
+            <small>${esc(scene.summary || scene.goal || scene.conflict || "点击编辑场景")}</small>
+          </button>`;
+        }).join("")
+      : `<div class="production-node char-flow-card char-flow-scene-empty" data-flow-role="scene" data-flow-idx="0"><span>${hasChange ? "本章状态有变化（未关联场景）" : "本章未关联具体场景"}</span>${scenes.length === 0 ? `<button type="button" onclick="newProductionScene()">＋ 新增场景</button>` : ""}</div>`;
+    const diffHtml = diff
+      ? `<div class="char-flow-diffs">${diff.changes.slice(0, 3).map(c => `<span><b>${esc(c.label)}</b>：<span class="diff-old-val">${esc(c.before)}</span> → <mark class="diff-new-val">${esc(c.after)}</mark></span>`).join("")}</div>`
+      : "";
+    const afterHtml = `<button class="production-node char-flow-card char-flow-after ${hasChange ? "has-change" : ""}" data-flow-role="after" onclick="inspectProductionCharacter(${char.id},'after')">
+      <span class="char-flow-after-head"><b>${hasChange ? "本章变化" : "章后状态"}</b>${Number.isInteger(diff?.evidence_start) ? `<span class="diff-evidence-link" onclick="event.stopPropagation();jumpToProductionEvidence(${diff.evidence_start},${diff.evidence_end})">定位原文</span>` : ""}</span>
+      ${diffHtml || `<span class="char-flow-state">${afterText === "暂无状态" ? "<em>暂无记录</em>" : esc(afterText)}</span>`}
+    </button>`;
+    return `<div class="char-flow-lane ${hasChange ? "has-change" : ""}" data-char-id="${char.id}"
+      onpointerenter="highlightCharFlowLane(${char.id})" onpointerleave="highlightCharFlowLane(null)">
+      <div class="char-flow-col-before">${beforeHtml}</div>
+      <div class="char-flow-col-scenes">${scenesHtml}</div>
+      <div class="char-flow-col-after">${afterHtml}</div>
+    </div>`;
+  }).join("");
+  const unassignedScenes = scenes.filter(s => !matchedSceneIds.has(s.id));
+  const extras = [];
+  if (unassignedScenes.length) {
+    extras.push(`<section class="production-node char-flow-extra-card"><div class="char-flow-extra-head"><b>未标注人物的场景</b><button class="ic" onclick="newProductionScene()" title="新增场景">${svg("plus")}</button></div><div class="char-flow-extra-chips">${unassignedScenes.map(s => `<button onclick="inspectProductionScene(${s.id})"><span class="production-scene-order">${scenes.indexOf(s) + 1}</span>${esc(s.title)}</button>`).join("")}</div></section>`);
+  }
+  if (cardDiffs.length || proposals.length || impacts.length) {
+    extras.push(`<section class="production-node char-flow-extra-card${proposals.length || impacts.length ? " needs-attention" : ""}"><div class="char-flow-extra-head"><b>设定变化与待确认</b><small>${cardDiffs.length} 项设定变化 · ${proposals.length} 项待确认</small></div><div class="char-flow-extra-list">${cardDiffs.map(item => `<button class="char-flow-extra-row" onclick="inspectProductionCard(${item.id},'after')"><b>${esc(item.name)}</b><span>${item.changes.slice(0, 2).map(c => `${esc(c.label)}：${esc(c.before)} → ${esc(c.after)}`).join("；")}</span></button>`).join("")}${proposals.map(p => `<div class="char-flow-extra-row"><b>${esc(p.name || p.change_summary || "设定变化")}</b><span class="production-proposal-actions">${p.is_stale ? "" : `<button class="ic" onclick="acceptProductionProposal(${p.id})" title="确认">${svg("check")}</button>`}<button class="ic" onclick="rejectProductionProposal(${p.id})" title="忽略">${svg("x")}</button></span></div>`).join("")}${impacts.map(i => `<div class="char-flow-extra-row"><b>前序第${i.source_chapter_ord}章已修改</b><span>${esc(i.summary)}</span><button onclick="resolveProductionImpact(${i.id})">已检查</button></div>`).join("")}</div></section>`);
+  }
+  if (rules.length) {
+    extras.push(`<section class="production-node char-flow-extra-card"><div class="char-flow-extra-head"><b>本章生效规则</b><button class="ic" onclick="newProductionCard('rule')" title="新增规则">${svg("plus")}</button></div><div class="char-flow-extra-chips">${rules.map(r => `<button onclick="inspectProductionCard(${r.id})">${svg("book")}${esc(r.name)}</button>`).join("")}</div></section>`);
+  }
+  const idleTray = hiddenIdle.length
+    ? `<details class="unrecorded-resources char-flow-idle"><summary>未出场 / 尚无状态记录的人物（${hiddenIdle.length}）</summary><div class="unrecorded-chip-list">${hiddenIdle.map(c => `<button class="unrecorded-chip" onclick="inspectProductionCharacter(${c.id},'after')">${svg("users")}<span>${esc(c.name)}</span></button>`).join("")}</div></details>`
+    : "";
+  $("productionCanvas").innerHTML = `<div class="character-flow-graph">
+    <svg class="production-links character-flow-svg" aria-hidden="true"></svg>
+    <div class="char-flow-header">
+      <div>${svg("clock")}<b>章前状态</b><span>进入本章之前</span></div>
+      <div>${svg("nodes")}<b>本章场景脉络</b><span>${scenes.length} 个场景</span><button class="ic" onclick="newProductionScene()" title="新增场景">${svg("plus")}</button></div>
+      <div>${svg("check")}<b>章后状态与变化</b><span>截至本章结束</span></div>
+    </div>
+    <div class="char-flow-lanes">${lanesHtml || `<div class="production-empty compact"><span>尚无人物档案</span><button onclick="newProductionCharacter()">新建人物</button></div>`}</div>
+    ${idleTray}
+    ${extras.length ? `<div class="char-flow-extras">${extras.join("")}</div>` : ""}
+  </div>`;
+  if (typeof hydrateResourceImages === "function") hydrateResourceImages($("productionCanvas"));
 }
 
-function productionLayout() {
-  const saved = productionChapterData?.layout?.layout;
-  const base = productionDefaultLayout();
-  if (!saved || typeof saved !== "object") return base;
-  return { ...base, ...saved, nodes: { ...base.nodes, ...(saved.nodes || {}) } };
-}
-
-function productionNodeStyle(name, layout) {
-  const pos = layout.nodes[name] || productionDefaultLayout().nodes[name];
-  const x = Number.isFinite(+pos.x) ? Math.max(0, +pos.x) : 0;
-  const y = Number.isFinite(+pos.y) ? Math.max(0, +pos.y) : 0;
-  return `left:${x}px;top:${y}px`;
+function highlightCharFlowLane(charId) {
+  const graph = $("productionCanvas")?.querySelector(".character-flow-graph");
+  if (!graph) return;
+  graph.classList.toggle("lane-focus", !!charId);
+  graph.querySelectorAll(".char-flow-lane").forEach(lane => {
+    lane.classList.toggle("hl", !!charId && +lane.dataset.charId === charId);
+  });
+  graph.querySelectorAll(".character-flow-svg path").forEach(path => {
+    path.classList.toggle("hl", !!charId && +path.dataset.charId === charId);
+  });
 }
 
 function renderProductionCanvas() {
   const data = productionChapterData;
   if (!data) return;
-  const layout = productionLayout();
   const rules = (data.after?.cards || []).filter(item => item.category === "rule");
   const beforeCharacters = data.before?.characters || [];
   const beforeCards = data.before?.cards || [];
@@ -7455,30 +8251,73 @@ function renderProductionCanvas() {
   const afterCards = productionRelatedCards(data);
   const proposals = (data.proposals || []).filter(item => item.status === "pending" || item.is_stale);
   const impacts = data.impacts || [];
+  const diffs = productionStateDiffs(data);
   const confirmedDiffRows = productionDiffRows(data);
-  function stateRows(characters, cards, point) {
-    const rows = [], unknown = [];
+
+  function splitStateItems(characters, cards, point) {
+    const recorded = [], unknown = [];
     for (const item of characters) {
       const summary = productionStateBrief(item.current_state);
-      const missing = summary === "暂无状态";
-      (missing ? unknown : rows).push(productionNodeRow({
-        icon: "users", title: item.name, summary: missing ? "" : summary,
-        onclick: `inspectProductionCharacter(${item.id},'${point}')`,
-      }));
+      if (summary === "暂无状态") unknown.push({ icon: "users", name: item.name, onclick: `inspectProductionCharacter(${item.id},'${point}')` });
+      else recorded.push(productionNodeRow({ icon: "users", title: item.name, summary, onclick: `inspectProductionCharacter(${item.id},'${point}')` }));
     }
     for (const item of cards) {
       const summary = productionStateBrief(item.current_state?.state || item.attributes);
-      const missing = summary === "暂无状态";
-      (missing ? unknown : rows).push(productionNodeRow({
-        icon: productionCategoryIcons[item.category], title: item.name, summary: missing ? "" : summary,
-        onclick: `inspectProductionCard(${item.id},'${point}')`,
-      }));
+      if (summary === "暂无状态") unknown.push({ icon: productionCategoryIcons[item.category], name: item.name, onclick: `inspectProductionCard(${item.id},'${point}')` });
+      else recorded.push(productionNodeRow({ icon: productionCategoryIcons[item.category], title: item.name, summary, onclick: `inspectProductionCard(${item.id},'${point}')` }));
     }
-    if (unknown.length) rows.push(`<details class="unrecorded-resources"><summary>尚无状态记录（${unknown.length}）</summary>${unknown.join("")}</details>`);
-    return rows.join("");
+    const html = recorded.join("") + (unknown.length
+      ? `<details class="unrecorded-resources"><summary>尚无状态记录（${unknown.length}）</summary><div class="unrecorded-chip-list">${unknown.map(u => `<button class="unrecorded-chip" onclick="${u.onclick}">${svg(u.icon)}<span>${esc(u.name)}</span></button>`).join("")}</div></details>`
+      : "");
+    return { html, recordedCount: recorded.length, unknownCount: unknown.length };
   }
-  const beforeRows = stateRows(beforeCharacters, beforeCards.filter(item => item.current_state), "before");
-  const afterRows = stateRows(afterCharacters, afterCards, "after");
+
+  const beforeState = splitStateItems(beforeCharacters, beforeCards.filter(item => item.current_state), "before");
+  const afterState = splitStateItems(afterCharacters, afterCards, "after");
+  const isCompletelyEmpty = !(data.scenes?.length) && !diffs.length && !proposals.length && !impacts.length
+    && beforeState.recordedCount === 0 && afterState.recordedCount === 0;
+
+  const canvas = $("productionCanvas");
+  if (usesChapterGraph()) {
+    canvas.classList.add("is-character-flow");
+    canvas.classList.remove("is-empty-state");
+    renderCharacterFlowGraph(data);
+    canvas.style.zoom = productionZoom;
+    syncProductionZoomLabel();
+    applyIcons();
+    requestAnimationFrame(updateProductionLinks);
+    return;
+  }
+
+  canvas.classList.remove("is-character-flow");
+  if (isCompletelyEmpty) {
+    canvas.classList.add("is-empty-state");
+    const chapter = data.chapter || {};
+    const extras = [];
+    if (rules.length) {
+      extras.push(`<details class="unrecorded-resources"><summary>本章生效规则（${rules.length}）</summary><div class="unrecorded-chip-list">${rules.map(r => `<button class="unrecorded-chip" onclick="inspectProductionCard(${r.id})">${svg("book")}<span>${esc(r.name)}</span></button>`).join("")}</div></details>`);
+    }
+    if (beforeCharacters.length) {
+      extras.push(`<details class="unrecorded-resources"><summary>尚无状态记录的资料（${beforeCharacters.length}）</summary><div class="unrecorded-chip-list">${beforeCharacters.map(c => `<button class="unrecorded-chip" onclick="inspectProductionCharacter(${c.id},'after')">${svg("users")}<span>${esc(c.name)}</span></button>`).join("")}</div></details>`);
+    }
+    canvas.innerHTML = `<div class="chapter-state-empty-hero">
+      <span class="chapter-state-empty-icon">${svg("sparkles")}</span>
+      <h3>第${chapter.ord || ""}章《${esc(chapter.title || "本章")}》还没有整理状态</h3>
+      <p>运行一次 AI 分析即可同步场景、人物变化和设定状态；也可以先手动添加场景，或直接回到正文写作。</p>
+      <div class="guide-empty-actions">
+        <button class="btn-primary" onclick="analyzeProductionChapter()">${svg("sparkles")} AI 分析本章</button>
+        <button onclick="newProductionScene()">${svg("plus")} 手动加场景</button>
+        <button onclick="closeProductionCanvas()">先去写正文</button>
+      </div>
+      ${extras.length ? `<div class="chapter-state-empty-extras">${extras.join("")}</div>` : ""}
+    </div>`;
+    canvas.style.zoom = 1;
+    syncProductionZoomLabel();
+    applyIcons();
+    return;
+  }
+
+  canvas.classList.remove("is-empty-state");
   const sceneRows = (data.scenes || []).map((scene, index) => {
     const tags = [scene.time_label, scene.location_name, scene.goal && `目标：${scene.goal}`].filter(Boolean);
     return `<button class="production-node-row production-scene-row" onclick="inspectProductionScene(${scene.id})">
@@ -7501,140 +8340,69 @@ function renderProductionCanvas() {
     icon: "book", title: item.name, summary: item.summary || productionStateBrief(item.current_state?.state),
     onclick: `inspectProductionCard(${item.id})`,
   })).join("");
-  $("productionCanvas").innerHTML = `
-    <svg class="production-links" aria-hidden="true">
-      <path data-from="rules" data-to="scenes"></path><path data-from="before" data-to="scenes"></path>
-      <path data-from="scenes" data-to="after"></path><path data-from="changes" data-to="after"></path>
-    </svg>
-    <section class="production-node rules" data-node="rules" style="${productionNodeStyle("rules", layout)}">
-      <div class="production-node-head"><span class="production-node-title"><span>${svg("book")}</span><div><b>规则约束</b><small>当前章节生效</small></div></span><button class="ic" onclick="event.stopPropagation();newProductionCard('rule')" title="新增规则">${svg("plus")}</button></div>
-      <div class="production-node-body">${ruleRows || `<div class="production-empty"><span>还没有正式规则卡</span></div>`}</div>
+  canvas.innerHTML = `
+    <section class="production-node changes${proposals.length || impacts.length ? " needs-attention" : ""}" data-node="changes">
+      <div class="production-node-head"><span class="production-node-title"><span>${svg("sparkles")}</span><div><b>本章变化</b><small>${diffs.length} 项已记录 · ${proposals.length} 项待确认</small></div></span></div>
+      <div class="production-node-body">${confirmedDiffRows}${impactRows}${proposalRows || (!confirmedDiffRows && !impactRows ? `<div class="production-empty"><span>本章暂无状态变化</span></div>` : "")}</div>
     </section>
-    <section class="production-node before" data-node="before" style="${productionNodeStyle("before", layout)}">
-      <div class="production-node-head"><span class="production-node-title"><span>${svg("clock")}</span><div><b>章前状态</b><small>进入本章之前</small></div></span></div>
-      <div class="production-node-body production-state-grid">${beforeRows || `<div class="production-empty"><span>暂无章前状态</span></div>`}</div>
-    </section>
-    <section class="production-node scenes" data-node="scenes" style="${productionNodeStyle("scenes", layout)}">
+    <section class="production-node scenes" data-node="scenes">
       <div class="production-node-head"><span class="production-node-title"><span>${svg("nodes")}</span><div><b>本章场景</b><small>${data.scenes?.length || 0} 个场景单元</small></div></span><button class="ic" onclick="event.stopPropagation();newProductionScene()" title="新增场景">${svg("plus")}</button></div>
       <div class="production-node-body">${sceneRows || `<div class="production-empty">${svg("nodes")}<span>暂无场景，可手动新增或用 AI 整理</span></div>`}<button class="production-add-row" onclick="newProductionScene()">${svg("plus")} 新增场景</button></div>
     </section>
-    <section class="production-node changes${proposals.length || impacts.length ? " needs-attention" : ""}" data-node="changes" style="${productionNodeStyle("changes", layout)}">
-      <div class="production-node-head"><span class="production-node-title"><span>${svg("sparkles")}</span><div><b>本章变化</b><small>${productionStateDiffs(data).length} 项已记录 · ${proposals.length} 项待确认</small></div></span></div>
-      <div class="production-node-body">${confirmedDiffRows}${impactRows}${proposalRows || (!confirmedDiffRows && !impactRows ? `<div class="production-empty"><span>本章暂无状态变化</span></div>` : "")}</div>
+    <section class="production-node before" data-node="before">
+      <div class="production-node-head"><span class="production-node-title"><span>${svg("clock")}</span><div><b>章前状态</b><small>进入本章之前</small></div></span></div>
+      <div class="production-node-body production-state-grid">${beforeState.html || `<div class="production-empty"><span>暂无章前状态</span></div>`}</div>
     </section>
-    <section class="production-node after" data-node="after" style="${productionNodeStyle("after", layout)}">
+    <section class="production-node after" data-node="after">
       <div class="production-node-head"><span class="production-node-title"><span>${svg("check")}</span><div><b>章后状态</b><small>截至本章结束</small></div></span></div>
-      <div class="production-node-body production-state-grid">${afterRows || `<div class="production-empty"><span>暂无章后状态</span></div>`}</div>
+      <div class="production-node-body production-state-grid">${afterState.html || `<div class="production-empty"><span>暂无章后状态</span></div>`}</div>
+    </section>
+    <section class="production-node rules" data-node="rules">
+      <div class="production-node-head"><span class="production-node-title"><span>${svg("book")}</span><div><b>规则约束</b><small>当前章节生效</small></div></span><button class="ic" onclick="event.stopPropagation();newProductionCard('rule')" title="新增规则">${svg("plus")}</button></div>
+      <div class="production-node-body">${ruleRows || `<div class="production-empty"><span>还没有正式规则卡</span></div>`}</div>
     </section>`;
-  // 保留图上的节点坐标。清单按核对顺序排列，共用同一套编辑和确认动作。
-  const canvas = $("productionCanvas");
-  for (const key of ["changes", "scenes", "before", "after", "rules"]) {
-    canvas.append(canvas.querySelector(`[data-node="${key}"]`));
-  }
-  canvas.style.zoom = usesChapterGraph() ? productionZoom : 1;
+  canvas.style.zoom = 1;
   syncProductionZoomLabel();
   applyIcons();
-  initProductionNodeDrag();
-  requestAnimationFrame(updateProductionLinks);
 }
 
 function updateProductionLinks() {
   const canvas = $("productionCanvas");
   if (!canvas || !usesChapterGraph()) return;
-  canvas.querySelectorAll(".production-links path").forEach(path => {
-    const from = canvas.querySelector(`[data-node="${path.dataset.from}"]`);
-    const to = canvas.querySelector(`[data-node="${path.dataset.to}"]`);
-    if (!from || !to) return;
-    const fromCx = from.offsetLeft + from.offsetWidth / 2;
-    const toCx = to.offsetLeft + to.offsetWidth / 2;
-    const horizOverlap = Math.abs(fromCx - toCx) < (from.offsetWidth + to.offsetWidth) * 0.42;
-    if (horizOverlap) {
-      const goingDown = from.offsetTop <= to.offsetTop;
-      const x1 = fromCx, y1 = goingDown ? from.offsetTop + from.offsetHeight : from.offsetTop;
-      const x2 = toCx, y2 = goingDown ? to.offsetTop : to.offsetTop + to.offsetHeight;
-      const bend = Math.max(24, Math.abs(y2 - y1) * 0.45);
-      const cy1 = goingDown ? y1 + bend : y1 - bend;
-      const cy2 = goingDown ? y2 - bend : y2 + bend;
-      path.setAttribute("d", `M ${x1} ${y1} C ${x1} ${cy1}, ${x2} ${cy2}, ${x2} ${y2}`);
-      return;
+  const graph = canvas.querySelector(".character-flow-graph");
+  const svgEl = graph?.querySelector(".character-flow-svg");
+  if (!graph || !svgEl) return;
+  const zoom = parseFloat(canvas.style.zoom) || 1;
+  const gRect = graph.getBoundingClientRect();
+  const w = Math.max(graph.scrollWidth, Math.round(gRect.width / zoom));
+  const h = Math.max(graph.scrollHeight, Math.round(gRect.height / zoom));
+  svgEl.setAttribute("width", w);
+  svgEl.setAttribute("height", h);
+  svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const relBox = el => {
+    const r = el.getBoundingClientRect();
+    return {
+      left: (r.left - gRect.left) / zoom,
+      right: (r.right - gRect.left) / zoom,
+      cy: (r.top + r.height / 2 - gRect.top) / zoom,
+    };
+  };
+  const paths = [];
+  graph.querySelectorAll(".char-flow-lane").forEach(lane => {
+    const charId = lane.dataset.charId;
+    const changed = lane.classList.contains("has-change");
+    const before = lane.querySelector('[data-flow-role="before"]');
+    const sceneEls = [...lane.querySelectorAll('[data-flow-role="scene"]')];
+    const after = lane.querySelector('[data-flow-role="after"]');
+    const chain = [before, ...sceneEls, after].filter(Boolean);
+    for (let i = 0; i < chain.length - 1; i++) {
+      const a = relBox(chain[i]), b = relBox(chain[i + 1]);
+      const x1 = a.right, y1 = a.cy, x2 = b.left, y2 = b.cy;
+      const bend = Math.max(18, Math.abs(x2 - x1) * 0.45);
+      paths.push(`<path class="${changed ? "has-change" : ""}" data-char-id="${charId}" d="M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}" marker-end="url(#charFlowArrow)"/>`);
     }
-    const leftToRight = fromCx <= toCx;
-    const x1 = leftToRight ? from.offsetLeft + from.offsetWidth : from.offsetLeft;
-    const y1 = from.offsetTop + from.offsetHeight / 2;
-    const x2 = leftToRight ? to.offsetLeft : to.offsetLeft + to.offsetWidth;
-    const y2 = to.offsetTop + to.offsetHeight / 2;
-    const bend = Math.max(50, Math.abs(x2 - x1) * .45);
-    const cx1 = leftToRight ? x1 + bend : x1 - bend;
-    const cx2 = leftToRight ? x2 - bend : x2 + bend;
-    path.setAttribute("d", `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`);
   });
-}
-
-function initProductionNodeDrag() {
-  $("productionCanvas").querySelectorAll(".production-node-head").forEach(head => {
-    head.addEventListener("pointerdown", event => {
-      if (!usesChapterGraph() || event.target.closest("button")) return;
-      const node = head.closest(".production-node");
-      const startX = event.clientX, startY = event.clientY;
-      const left = node.offsetLeft, top = node.offsetTop;
-      head.setPointerCapture(event.pointerId);
-      const move = moveEvent => {
-        node.style.left = Math.max(0, left + (moveEvent.clientX - startX) / productionZoom) + "px";
-        node.style.top = Math.max(0, top + (moveEvent.clientY - startY) / productionZoom) + "px";
-        updateProductionLinks();
-      };
-      const up = () => {
-        head.removeEventListener("pointermove", move);
-        head.removeEventListener("pointerup", up);
-        head.removeEventListener("pointercancel", up);
-        const layout = productionLayout();
-        layout.nodes[node.dataset.node] = { x: Math.round(node.offsetLeft), y: Math.round(node.offsetTop) };
-        productionChapterData.layout = { ...(productionChapterData.layout || {}), layout };
-        queueProductionLayoutSave();
-      };
-      head.addEventListener("pointermove", move);
-      head.addEventListener("pointerup", up);
-      head.addEventListener("pointercancel", up);
-    });
-  });
-}
-
-function queueProductionLayoutSave() {
-  clearTimeout(productionLayoutTimer);
-  const workId = currentWorkId, chapterId = productionChapterId, layout = productionLayout();
-  const key = `productionLayoutDraft:${currentUsername || "user"}:${workId}:${chapterId}`;
-  let draftSnapshot = null;
-  try {
-    const value = JSON.stringify({ layout, saved_at: Date.now() });
-    localStorage.setItem(key, value);
-    draftSnapshot = value;
-  } catch { /* 仍尝试同步到服务器 */ }
-  $("productionSaveStatus").textContent = draftSnapshot ? "布局已本机暂存" : "布局暂存失败，正在同步";
-  productionLayoutPending = { workId, chapterId, layout, key, draftSnapshot };
-  productionLayoutTimer = setTimeout(flushProductionLayoutSave, 500);
-}
-
-async function flushProductionLayoutSave() {
-  clearTimeout(productionLayoutTimer);
-  productionLayoutTimer = null;
-  const pending = productionLayoutPending;
-  productionLayoutPending = null;
-  if (pending) {
-    const { workId, chapterId, layout, key, draftSnapshot } = pending;
-    await productionLayoutSaveQueue.run(async () => {
-      try {
-        const saved = await api(`/api/works/${workId}/production/layout`, { method: "PUT", body: {
-          chapter_id: chapterId, layout,
-        }});
-        if (productionChapterData && productionChapterId === chapterId) productionChapterData.layout = saved;
-        if (draftSnapshot && localStorage.getItem(key) === draftSnapshot) localStorage.removeItem(key);
-        if (productionChapterId === chapterId) $("productionSaveStatus").textContent = "布局已同步";
-      } catch (e) {
-        if (productionChapterId === chapterId) $("productionSaveStatus").textContent = draftSnapshot ? "布局同步失败，草稿仍在本机" : "布局同步和暂存均失败";
-      }
-    });
-  }
-  await productionLayoutSaveQueue.wait();
+  svgEl.innerHTML = `<defs><marker id="charFlowArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L9 5 L0 9 z"/></marker></defs>${paths.join("")}`;
 }
 
 function setProductionZoom(delta) {
@@ -7664,12 +8432,14 @@ function setProductionZoomAt(next, clientX, clientY) {
 }
 function fitProductionCanvas() {
   const vp = $("productionCanvasViewport"), canvas = $("productionCanvas");
-  const nodes = [...canvas.querySelectorAll('.production-node')];
-  if (!nodes.length || !vp.clientWidth || !usesChapterGraph()) return;
-  const width = Math.max(...nodes.map(node => node.offsetLeft + node.offsetWidth)) + 20;
-  const height = Math.max(...nodes.map(node => node.offsetTop + node.offsetHeight)) + 20;
-  setProductionZoomAt(Math.min(1, vp.clientWidth / width, (vp.clientHeight - $("chapterPlanSummary").offsetHeight) / height));
-  vp.scrollTo({left: 0, top: 0});
+  if (!vp || !vp.clientWidth || !usesChapterGraph()) return;
+  const graph = canvas.querySelector(".character-flow-graph");
+  const width = graph ? Math.max(graph.scrollWidth, graph.offsetWidth) + 24 : 1120;
+  const height = graph ? Math.max(graph.scrollHeight, graph.offsetHeight) + 24 : 600;
+  const availH = Math.max(240, vp.clientHeight - ($("chapterPlanSummary")?.offsetHeight || 0));
+  setProductionZoomAt(Math.min(1, vp.clientWidth / width, availH / height));
+  vp.scrollTo({ left: 0, top: 0 });
+  requestAnimationFrame(updateProductionLinks);
 }
 
 function productionPairsText(value) {
@@ -7799,7 +8569,158 @@ function clearProductionAgentTarget() {
   if (agentSelection?.context_kind === "canvas_target") clearAgentSelection();
 }
 
+function pushCanvasNavHistory(selection) {
+  if (canvasNavRestoring || !selection?.item?.id) return;
+  const entry = { section: productionSection, type: selection.type, id: selection.item.id, point: selection.point || "after" };
+  const last = canvasNavHistory.at(-1);
+  if (last && last.type === entry.type && last.id === entry.id && last.section === entry.section) return;
+  canvasNavHistory.push(entry);
+  if (canvasNavHistory.length > 30) canvasNavHistory.shift();
+}
+
+async function navigateCanvasHistoryBack() {
+  const prev = canvasNavHistory.pop();
+  if (!prev) return;
+  canvasNavRestoring = true;
+  try {
+    if (productionSection !== prev.section) await setProductionSection(prev.section);
+    if (prev.type === "story_plan") await inspectStoryPlan(prev.id);
+    else if (prev.type === "card") await inspectProductionCard(prev.id, prev.point);
+    else if (prev.type === "character") await inspectProductionCharacter(prev.id, prev.point);
+    else if (prev.type === "scene") inspectProductionScene(prev.id);
+  } finally {
+    canvasNavRestoring = false;
+    syncProductionInspectorHeaderActions();
+  }
+}
+
+function toggleCanvasFocus(force) {
+  const app = $("app"), ws = $("productionWorkspace");
+  if (!app || !ws || !app.classList.contains("production-open")) return;
+  const next = force == null ? !canvasFocusMode : !!force;
+  if (next === canvasFocusMode) return;
+  canvasFocusMode = next;
+  if (next) {
+    canvasFocusPrev = {
+      resourcesClosed: ws.classList.contains("resources-closed"),
+      aiOpen: app.classList.contains("ai-open"),
+      inspectorOpen: ws.classList.contains("inspector-open"),
+      rightTab: canvasRightTab,
+    };
+    ws.classList.add("canvas-focus");
+    app.classList.add("canvas-focus");
+    $("canvasFocusExitBtn")?.classList.remove("hidden");
+  } else {
+    ws.classList.remove("canvas-focus");
+    app.classList.remove("canvas-focus");
+    $("canvasFocusExitBtn")?.classList.add("hidden");
+    if (canvasFocusPrev) {
+      ws.classList.toggle("resources-closed", canvasFocusPrev.resourcesClosed);
+      canvasRightTab = canvasFocusPrev.rightTab || canvasRightTab;
+      canvasFocusPrev = null;
+    }
+  }
+  const btn = $("productionFocusBtn");
+  if (btn) btn.textContent = canvasFocusMode ? "退出专注画布" : "专注画布（收起两侧）";
+  syncCanvasRightRail();
+  syncWorkspaceLayout();
+}
+
+function openShortcutHelp() {
+  if ($("app")?.classList.contains("hidden")) return;
+  $("shortcutOverlay")?.classList.remove("hidden");
+}
+function closeShortcutHelp() {
+  $("shortcutOverlay")?.classList.add("hidden");
+}
+
+function syncCanvasRightRail() {
+  const app = $("app"), ws = $("productionWorkspace");
+  if (!app || !ws) return;
+  const inCanvas = app.classList.contains("production-open");
+  const inspectorOpen = ws.classList.contains("inspector-open") && !!productionSelected;
+  const aiOpen = app.classList.contains("ai-open");
+  const canSplit = window.innerWidth >= 1680;
+  const split = inCanvas && canSplit && canvasRailSplit && inspectorOpen && aiOpen && !canvasFocusMode;
+  if (canvasRightTab === "inspector" && !inspectorOpen) canvasRightTab = null;
+  if (canvasRightTab === "ai" && !aiOpen) canvasRightTab = inspectorOpen ? "inspector" : null;
+  app.classList.toggle("canvas-rail-split", split);
+  app.classList.toggle("canvas-rail-ai", inCanvas && !split && aiOpen && canvasRightTab === "ai");
+  app.classList.toggle("canvas-rail-inspector", inCanvas && !split && inspectorOpen && canvasRightTab === "inspector");
+  app.classList.toggle("canvas-rail-closed", inCanvas && !split && !canvasRightTab);
+  const titleText = productionSelected?.item?.name || productionSelected?.item?.title || "";
+  const shortTitle = titleText ? (titleText.length > 8 ? titleText.slice(0, 8) + "…" : titleText) : "";
+  document.querySelectorAll(".canvas-rail-tab").forEach(btn => {
+    const isInspector = btn.dataset.railTab === "inspector";
+    const active = split ? true : (isInspector ? canvasRightTab === "inspector" && inspectorOpen : canvasRightTab === "ai" && aiOpen);
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+    if (isInspector) {
+      btn.disabled = !inspectorOpen;
+      btn.textContent = shortTitle ? `详情 · ${shortTitle}` : "详情";
+    }
+  });
+  document.querySelectorAll(".canvas-rail-split-btn").forEach(btn => {
+    btn.classList.toggle("hidden", !canSplit || !inspectorOpen);
+    btn.classList.toggle("active", split);
+    btn.title = split ? "取消并排，恢复单栏切换" : "宽屏并排显示详情与 AI";
+  });
+  $("productionAiBtn")?.classList.toggle("active", inCanvas && aiOpen && (split || canvasRightTab === "ai"));
+}
+
+function setCanvasRightTab(tab) {
+  const app = $("app"), ws = $("productionWorkspace");
+  if (!app?.classList.contains("production-open")) return;
+  if (canvasFocusMode) toggleCanvasFocus(false);
+  if (tab === "inspector") {
+    if (!ws.classList.contains("inspector-open") || !productionSelected) return;
+    if ($("agentMsgs")) canvasRailScroll.ai = $("agentMsgs").scrollTop;
+    canvasRightTab = "inspector";
+    canvasRailSplit = false;
+    syncCanvasRightRail();
+    syncWorkspaceLayout();
+    requestAnimationFrame(() => { if ($("productionInspectorBody")) $("productionInspectorBody").scrollTop = canvasRailScroll.inspector || 0; });
+  } else {
+    if ($("productionInspectorBody")) canvasRailScroll.inspector = $("productionInspectorBody").scrollTop;
+    canvasRightTab = "ai";
+    canvasRailSplit = false;
+    if (!app.classList.contains("ai-open")) {
+      app.classList.add("ai-open");
+      localStorage.setItem("aiOpen", "1");
+      setTimeout(() => {
+        setAiTtsBtn(); renderAgent(); renderAgentSelection(); renderAgentSkills(); renderAgentSessionControls();
+        if (agentSessionScopeKey !== agentScopeKey()) loadAgentSessions();
+      }, 30);
+    }
+    syncCanvasRightRail();
+    syncWorkspaceLayout();
+    requestAnimationFrame(() => {
+      if ($("agentMsgs") && canvasRailScroll.ai) $("agentMsgs").scrollTop = canvasRailScroll.ai;
+      $("agentInput")?.focus();
+    });
+  }
+}
+
+function toggleCanvasRailSplit() {
+  if (window.innerWidth < 1680) return;
+  canvasRailSplit = !canvasRailSplit;
+  if (canvasRailSplit && !$("app").classList.contains("ai-open")) {
+    $("app").classList.add("ai-open");
+    localStorage.setItem("aiOpen", "1");
+    setTimeout(() => {
+      setAiTtsBtn(); renderAgent(); renderAgentSelection(); renderAgentSkills(); renderAgentSessionControls();
+      if (agentSessionScopeKey !== agentScopeKey()) loadAgentSessions();
+    }, 30);
+  }
+  syncCanvasRightRail();
+  syncWorkspaceLayout();
+}
+
 function openProductionAI() {
+  if ($("app")?.classList.contains("production-open")) {
+    setCanvasRightTab("ai");
+    return;
+  }
   if (!$("app").classList.contains("ai-open")) toggleAISide();
   adjustProductionInspectorLayout();
   $("agentInput").focus();
@@ -7808,20 +8729,28 @@ function openProductionAI() {
 function adjustProductionInspectorLayout() {
   const workspace = $("productionWorkspace");
   if (!workspace) return;
-  if (!workspace.classList.contains('inspector-open')) {
+  syncCanvasRightRail();
+  if (!workspace.classList.contains('inspector-open') || $("app").classList.contains("canvas-rail-ai") || canvasFocusMode) {
     workspace.classList.remove('inspector-overlay', 'inspector-inline');
-    if(productionAutoClosedResources&&window.innerWidth>=1100){workspace.classList.remove('resources-closed');productionAutoClosedResources=false;}
+    if (productionAutoClosedResources && window.innerWidth >= 1100 && !canvasFocusMode) {
+      workspace.classList.remove('resources-closed');
+      productionAutoClosedResources = false;
+    }
     syncProductionResourceToggle();
     return;
   }
   const available = workspace.getBoundingClientRect().width;
-  const minimumCanvas = ['character','card'].includes(productionSelected?.type) ? 300 : 480;
-  if(productionAutoClosedResources&&window.innerWidth>=1100&&available-286-360>=minimumCanvas){workspace.classList.remove('resources-closed');productionAutoClosedResources=false;}
-  if (available - 286 - 360 < minimumCanvas && !workspace.classList.contains("resources-closed")) {
+  const hasTree = productionSection !== "plan" || storyPlanView === "cards";
+  const minimumCanvas = ['character','card'].includes(productionSelected?.type) ? 300 : 440;
+  if (productionAutoClosedResources && window.innerWidth >= 1100 && (!hasTree || available - 286 - 360 >= minimumCanvas)) {
+    workspace.classList.remove('resources-closed');
+    productionAutoClosedResources = false;
+  }
+  if (hasTree && available - 286 - 360 < minimumCanvas && !workspace.classList.contains("resources-closed")) {
     productionAutoClosedResources = true;
     workspace.classList.add("resources-closed");
   }
-  const overlay = window.innerWidth <= 700 || available - 360 < 480;
+  const overlay = window.innerWidth <= 700 || available - 360 < 420;
   workspace.classList.toggle('inspector-overlay', overlay);
   workspace.classList.toggle('inspector-inline', !overlay);
   syncProductionResourceToggle();
@@ -7942,23 +8871,30 @@ async function closeProductionInspector(options = {}) {
   $('productionInspectorTabs').classList.add('hidden');
   $('productionBreadcrumb').classList.add('hidden');
   syncProductionInspectorHeaderActions();
+  syncCanvasRightRail();
   if (productionSection === "plan") renderStoryPlan(); else renderProductionResources();
   syncProductionResourceToggle();
+  syncWorkspaceLayout();
   return true;
 }
 
 function syncProductionInspectorHeaderActions() {
   const button = $("productionInspectorDeleteBtn");
-  if (!button) return;
-  const item = productionSelected?.item;
-  const type = productionSelected?.type;
-  const deletable = inspectorTab!=='images' && !!item?.id && ["card", "scene"].includes(type);
-  button.classList.toggle("hidden", !deletable);
-  if (deletable) button.title = type === "card" ? "删除当前设定" : "删除当前场景";
+  if (button) {
+    const item = productionSelected?.item;
+    const type = productionSelected?.type;
+    const deletable = inspectorTab!=='images' && !!item?.id && ["card", "scene"].includes(type);
+    button.classList.toggle("hidden", !deletable);
+    if (deletable) button.title = type === "card" ? "删除当前设定" : "删除当前场景";
+  }
+  const backBtn = $("productionInspectorBackBtn");
+  if (backBtn) backBtn.classList.toggle("hidden", canvasNavHistory.length === 0);
 }
 
 function openProductionInspector(title, meta, html) {
   inspectorHistoryRequest++;
+  if (canvasFocusMode) toggleCanvasFocus(false);
+  canvasRightTab = "inspector";
   $("productionInspectorTitle").textContent = title;
   const chapter = chapters.find(item => item.id === productionChapterId);
   $("productionInspectorMeta").textContent = [meta, productionSelected?.type === 'story_plan' ? '' : chapter && productionSection === 'state' ? `第${chapter.ord}章` : '全书设定'].filter(Boolean).join(' · ');
@@ -7966,11 +8902,13 @@ function openProductionInspector(title, meta, html) {
   $("productionInspectorBody").scrollTop = 0;
   inspectorSaveState = { base: productionSelected?.item?.id ? '已同步' : '待创建', state: productionSelected?.point === 'before' ? '章前只读快照' : productionSelected?.item?.current_state ? '已记录' : '尚未记录变化' };
   $("productionWorkspace").classList.add("inspector-open");
+  syncCanvasRightRail();
   adjustProductionInspectorLayout();
   syncProductionInspectorHeaderActions();
   if (productionSelected?.type === "story_plan") restoreStoryPlanDraft(); else restoreProductionInspectorDraft();
   installInspectorChrome();
   applyIcons();
+  syncWorkspaceLayout();
 }
 
 function setInspectorSaveStatus(kind, message) {
@@ -7979,6 +8917,15 @@ function setInspectorSaveStatus(kind, message) {
   const status = host.querySelector(`[data-save-kind="${kind}"]`);
   if (status) { status.textContent = `${kind === 'state' ? '本章状态' : productionSelected?.type === 'story_plan' ? '剧情规划' : '基础设定'}：${message}`;
     status.classList.toggle('save-error', /失败|待记录/.test(message)); }
+  if (kind === 'base' && productionSelected?.item?.id) {
+    const saveBtn = host.querySelector('#inspectorPrimarySaveBtn');
+    if (saveBtn) {
+      const dirty = /待同步|失败|待创建/.test(message);
+      saveBtn.classList.toggle('btn-primary', dirty);
+      saveBtn.classList.toggle('btn-soft', !dirty);
+      saveBtn.textContent = dirty ? '保存' : '立即同步';
+    }
+  }
   $('productionSaveStatus').textContent = message;
 }
 
@@ -8037,7 +8984,8 @@ async function selectInspectorTab(tab) {
   const actions = $('productionInspectorFooter').querySelector('.production-inspector-actions');
   if (actions && productionSelected?.type === 'card') {
     const id = productionSelected.item.id;
-    actions.innerHTML = `${tab === 'state' && productionSelected.point !== 'before' ? '<button onclick="saveProductionCardStateFromInspector()">记录本章状态</button>' : tab === 'base' ? '<button onclick="saveProductionCardFromInspector()">同步设定</button>' : ''}<button onclick="handoffProductionObjectToAI('card',${id})">交给 AI</button>`;
+    const baseDirty = /待同步|失败/.test(inspectorSaveState.base || "");
+    actions.innerHTML = `${tab === 'state' && productionSelected.point !== 'before' ? '<button class="btn-primary" onclick="saveProductionCardStateFromInspector()">记录本章状态</button>' : tab === 'base' ? `<button id="inspectorPrimarySaveBtn" class="${baseDirty ? "btn-primary" : "btn-soft"}" onclick="saveProductionCardFromInspector()">${baseDirty ? "保存" : "立即同步"}</button>` : ''}<button onclick="handoffProductionObjectToAI('card',${id})">交给 AI</button>`;
   }
   $('productionInspectorBody').scrollTop = 0;
   if(tab==='images'){await renderResourceImageInspector();return;}
@@ -8090,6 +9038,7 @@ async function inspectProductionCard(cardId, point = "after") {
   if(!await guardResourceImageDraft())return;
   detachResourceImageEditor();
   if (productionSelected && (productionSelected.type !== 'card' || productionSelected.item?.id !== cardId || productionSelected.point !== point)) {
+    pushCanvasNavHistory(productionSelected);
     if (!await closeProductionInspector()) return;
   }
   let item = productionCardById(cardId, point);
@@ -8360,6 +9309,7 @@ async function inspectProductionCharacter(entityId, point = "after") {
   if(!await guardResourceImageDraft())return;
   detachResourceImageEditor();
   if (productionSelected && (productionSelected.type !== 'character' || productionSelected.item?.id !== entityId)) {
+    pushCanvasNavHistory(productionSelected);
     if (!await closeProductionInspector()) return;
   }
   const source = productionSection === 'state' ? productionChapterData?.[point]?.characters || [] : entitiesCache;
@@ -8389,7 +9339,7 @@ async function inspectProductionCharacter(entityId, point = "after") {
       </div>
       <div data-inspector-panel="state"><h3>${point === 'before' ? '章前' : '本章'}状态</h3>${Object.entries(productionStateLabels).map(([key, label]) => state[key] ? `<div class="production-evidence"><b>${label}</b><br>${esc(state[key])}</div>` : "").join("") || '<div class="production-empty"><span>暂无动态状态</span></div>'}<button type="button" class="btn-soft" onclick="openCharacterState(${item.id},'profile')">在完整人物卡中编辑动态与关系</button></div>
       <div data-inspector-panel="history"></div>
-      <div class="production-inspector-actions"><button class="btn-primary" onclick="saveProductionCharacterFromInspector()">保存设定</button><button onclick="openCharacterState(${item.id},'profile')">打开人物卡</button><button onclick="handoffProductionObjectToAI('character',${item.id})">交给 AI</button></div>
+      <div class="production-inspector-actions"><button id="inspectorPrimarySaveBtn" class="btn-soft" onclick="saveProductionCharacterFromInspector()">立即同步</button><button onclick="openCharacterState(${item.id},'profile')">打开人物卡</button><button onclick="handoffProductionObjectToAI('character',${item.id})">交给 AI</button></div>
     </div>`);
   $('productionInspectorTabs').innerHTML = ['base','state','history'].map((tab, index) => `<button role="tab" data-inspector-tab="${tab}" onclick="selectInspectorTab('${tab}')">${['基础设定','本章状态','历史版本'][index]}</button>`).join('');
   $('productionInspectorTabs').classList.remove('hidden');
@@ -8416,6 +9366,9 @@ function productionCharacterPicker(selected = []) {
 function inspectProductionScene(sceneId) {
   const item = productionChapterData?.scenes?.find(scene => scene.id === sceneId);
   if (!item) return;
+  if (productionSelected && (productionSelected.type !== "scene" || productionSelected.item?.id !== sceneId)) {
+    pushCanvasNavHistory(productionSelected);
+  }
   stashProductionInspectorDraft();
   clearTimeout(productionInspectorSaveTimer);
   productionSelected = { type: "scene", item };
@@ -8524,25 +9477,21 @@ async function analyzeProductionChapter() {
   if (!productionChapterId) return;
   if (currentChapterId === productionChapterId && !await flushEditorSave()) return;
   const button = $("productionAnalyzeBtn");
-  if (button.disabled) return;
-  button.disabled = true;
+  if (button?.disabled) return;
+  if (button) { button.disabled = true; busy(button, true, "分析中"); }
   const chapterId = productionChapterId;
-  const mobileButton = document.querySelector(".mobile-analysis");
-  if (mobileButton) { mobileButton.disabled = true; mobileButton.textContent = "分析中…"; }
-  busy(button, true, "分析中");
   try {
     const result = await api(`/api/chapters/${productionChapterId}/production/analyze`, { body: {} });
     if (chapterId !== productionChapterId || productionSection !== "state") return;
     productionChapterData = result.production;
     productionCards = productionChapterData.after?.cards || [];
-    renderProductionResources(); renderProductionCanvas(); syncProductionHeader();
+    renderProductionResources(); renderChapterPlanSummary(); renderProductionCanvas(); syncProductionHeader();
     scheduleWritingGuideRefresh();
     showToast(`已整理 ${result.scene_count || 0} 个场景和 ${result.changes?.length || 0} 项变化`, "ok");
   } catch (e) { showToast("分析失败：" + e.message, "err"); }
   finally {
-    button.disabled = false;
-    if (mobileButton) { mobileButton.disabled = false; mobileButton.textContent = "AI 分析本章"; }
-    busy(button, false, "AI 分析本章"); applyIcons();
+    const latestBtn = $("productionAnalyzeBtn");
+    if (latestBtn) { latestBtn.disabled = false; busy(latestBtn, false, "AI 分析本章"); applyIcons(); }
   }
 }
 
@@ -9208,14 +10157,27 @@ function syncWorkspaceLayout() {
   if (!app || app.classList.contains('hidden')) return;
   const width = app.clientWidth;
   const mobile = width <= 700;
-  const aiOpen = app.classList.contains('ai-open') && !mobile && !app.classList.contains('focus');
-  const aiWidth = aiOpen ? Math.max(360, Math.min(workspaceAiWidth, Math.max(360, width - 560))) : 0;
+  const canvas = app.classList.contains('production-open');
+  syncCanvasRightRail();
+  const aiActuallyVisible = app.classList.contains('ai-open') && !mobile && !app.classList.contains('focus') && !canvasFocusMode
+    && (!canvas || app.classList.contains('canvas-rail-ai') || app.classList.contains('canvas-rail-split'));
+  const aiWidth = aiActuallyVisible ? Math.max(360, Math.min(workspaceAiWidth, Math.max(360, width - 560))) : 0;
   const resolvedAiWidth = `${aiWidth || workspaceAiWidth}px`;
   app.style.setProperty('--ai-width', resolvedAiWidth);
   document.documentElement.style.setProperty('--ai-width', resolvedAiWidth);
   const storyWidth = app.classList.contains('story-open') && !mobile && !app.classList.contains('focus') ? 360 : 0;
-  const canvas = app.classList.contains('production-open');
-  $('productionWorkspace').classList.toggle('workspace-narrow', width - aiWidth < 850);
+  const workspace = $('productionWorkspace');
+  const wsWidth = width - aiWidth;
+  workspace.classList.toggle('workspace-narrow', wsWidth < 850);
+  if (canvas && !mobile && !canvasFocusMode) {
+    if (wsWidth < 820 && !workspace.classList.contains('resources-closed')) {
+      productionAutoClosedResources = true;
+      workspace.classList.add('resources-closed');
+    } else if (wsWidth >= 900 && productionAutoClosedResources && !workspace.classList.contains('inspector-open')) {
+      workspace.classList.remove('resources-closed');
+      productionAutoClosedResources = false;
+    }
+  }
   const sidebarWidth = canvas || app.classList.contains('sidebar-hidden') || app.classList.contains('focus') ? 0 : 252;
   const compactSidebar = !mobile && sidebarWidth > 0 && width - sidebarWidth - aiWidth - storyWidth < 560;
   app.classList.toggle('sidebar-compact', compactSidebar);
@@ -9225,6 +10187,12 @@ function syncWorkspaceLayout() {
   app.style.setProperty('--story-left', `${left}px`);
   app.style.setProperty('--story-space', `${Math.max(0, width - left - aiWidth)}px`);
   adjustProductionInspectorLayout();
+  let rightOccupied = aiWidth;
+  if (canvas && !mobile && !canvasFocusMode && $('productionWorkspace')?.classList.contains('inspector-open') && !app.classList.contains('canvas-rail-ai')) {
+    rightOccupied += $('productionInspector')?.offsetWidth || 360;
+  }
+  const toastCenter = mobile ? width / 2 : Math.max(180, Math.min(width - 180, (width - rightOccupied) / 2));
+  document.documentElement.style.setProperty('--toast-center-x', `${Math.round(toastCenter)}px`);
   requestAnimationFrame(syncSemanticEditor);
   syncWorkspaceNavigation();
 }
@@ -9367,8 +10335,30 @@ document.addEventListener("keydown", (e) => {
     if (key === "a") { e.preventDefault(); toggleAISide(); return; }
     if (key === "s") { e.preventDefault(); toggleSidebar(); return; }
     if (key === "f" && !productionOpen && !inspirationOpen) { e.preventDefault(); toggleFocus(); return; }
-    if (e.key === "[" && !productionOpen && !inspirationOpen) { e.preventDefault(); stepChapter(-1); return; }
-    if (e.key === "]" && !productionOpen && !inspirationOpen) { e.preventDefault(); stepChapter(1); return; }
+    if (productionOpen && !inspirationOpen) {
+      if (e.key === "1") { e.preventDefault(); setProductionSection("canon"); return; }
+      if (e.key === "2") { e.preventDefault(); setProductionSection("plan"); return; }
+      if (e.key === "3") { e.preventDefault(); setProductionSection("state"); return; }
+      if (e.key === "[") { e.preventDefault(); stepProductionChapter(-1); return; }
+      if (e.key === "]") { e.preventDefault(); stepProductionChapter(1); return; }
+      if (e.key === "ArrowLeft") { e.preventDefault(); navigateCanvasHistoryBack(); return; }
+    } else if (!inspirationOpen) {
+      if (e.key === "[") { e.preventDefault(); stepChapter(-1); return; }
+      if (e.key === "]") { e.preventDefault(); stepChapter(1); return; }
+    }
+  }
+  const inInput = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || "") || e.target?.isContentEditable;
+  if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && !appHidden && !topModalOverlay()) {
+    if (e.key === "\\" && productionOpen && !inspirationOpen) {
+      e.preventDefault();
+      toggleCanvasFocus();
+      return;
+    }
+    if (e.key === "?") {
+      e.preventDefault();
+      openShortcutHelp();
+      return;
+    }
   }
   if (e.key === "Escape" && inspirationOpen) {
     const actions = $("inspirationActions");
@@ -9377,7 +10367,9 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape" && productionOpen && !inspirationOpen) {
-    if ($("productionWorkspace").classList.contains("inspector-open")) closeProductionInspector();
+    if ($("productionMoreMenu")?.open) { closeProductionMoreMenu(); return; }
+    if (canvasFocusMode) { toggleCanvasFocus(false); return; }
+    if ($("productionWorkspace").classList.contains("inspector-open") && !$("app").classList.contains("canvas-rail-ai")) closeProductionInspector();
     else closeProductionCanvas();
     return;
   }

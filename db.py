@@ -3140,6 +3140,46 @@ def move_story_plan_node(plan_id, user_id, direction, expected_revision=None):
         return _story_plan_payload(conn, _story_plan_row(conn, plan_id, work_id=row["work_id"]))
 
 
+def reorder_story_plan_siblings(wid, user_id, parent_id, ids):
+    if not isinstance(ids, list) or not ids:
+        return {"invalid_order": True}
+    try:
+        ordered_ids = [int(i) for i in ids]
+    except (TypeError, ValueError):
+        return {"invalid_order": True}
+    if len(set(ordered_ids)) != len(ordered_ids):
+        return {"invalid_order": True}
+    with atomic_transaction(immediate=True) as conn:
+        if not _work_owned(conn, wid, user_id):
+            return None
+        if parent_id is None:
+            siblings = conn.execute(
+                "SELECT * FROM story_plan_nodes WHERE work_id=? AND parent_id IS NULL "
+                "AND deleted_at IS NULL ORDER BY ord,id", (wid,),
+            ).fetchall()
+        else:
+            siblings = conn.execute(
+                "SELECT * FROM story_plan_nodes WHERE work_id=? AND parent_id=? "
+                "AND deleted_at IS NULL ORDER BY ord,id", (wid, parent_id),
+            ).fetchall()
+        sibling_map = {s["id"]: s for s in siblings}
+        if not ordered_ids or any(pid not in sibling_map for pid in ordered_ids):
+            return {"invalid_order": True}
+        remaining = [s["id"] for s in siblings if s["id"] not in set(ordered_ids)]
+        final_ids = ordered_ids + remaining
+        now = time.time()
+        for ordinal, pid in enumerate(final_ids, 1):
+            sibling = sibling_map[pid]
+            if sibling["ord"] == ordinal:
+                continue
+            conn.execute(
+                "UPDATE story_plan_nodes SET ord=?,revision=revision+1,updated_at=? WHERE id=?",
+                (ordinal, now, pid),
+            )
+            _record_story_plan_version(conn, _story_plan_row(conn, pid, work_id=wid))
+        return {"ok": True, "ids": final_ids}
+
+
 def archive_story_plan_branch(plan_id, user_id, restore=False, expected_revision=None):
     with atomic_transaction(immediate=True) as conn:
         root = _story_plan_row(conn, plan_id, user_id=user_id)
@@ -5801,7 +5841,7 @@ def production_context_digest(wid, user_id, chapter_id=None, limit=80,
     return label + "：\n" + "\n".join(lines) if lines else ""
 
 
-def get_production_overview(wid, user_id):
+def get_production_overview(wid, user_id, chapter_id=None):
     with get_conn() as conn:
         if not _work_owned(conn, wid, user_id):
             return None
@@ -5822,9 +5862,130 @@ def get_production_overview(wid, user_id):
         pending_cards = conn.execute(
             "SELECT COUNT(*) FROM production_cards WHERE work_id=? AND status='pending'", (wid,)
         ).fetchone()[0]
+        chapter_by_id = {c["id"]: c for c in chapters}
+        target_cid = chapter_id if chapter_id in chapter_by_id else (chapters[-1]["id"] if chapters else None)
+        target_ord = chapter_by_id[target_cid]["ord"] if target_cid else None
+        char_meta = {}
+        card_meta = {}
+        for row in conn.execute(
+            "SELECT id,name,updated_at,created_at FROM entities WHERE work_id=? AND kind='人物'", (wid,)
+        ):
+            char_meta[row["id"]] = {
+                "updated_at": row["updated_at"] or row["created_at"] or 0,
+                "state": {},
+                "state_chapter_id": None, "state_chapter_ord": None, "state_chapter_title": "",
+                "last_chapter_id": None, "last_chapter_ord": None, "last_chapter_title": "",
+                "in_selected_chapter": False, "pending_count": 0,
+            }
+        for row in conn.execute(
+            "SELECT id,category,name,updated_at,created_at FROM production_cards WHERE work_id=? AND status='confirmed'", (wid,)
+        ):
+            card_meta[row["id"]] = {
+                "updated_at": row["updated_at"] or row["created_at"] or 0,
+                "state": {},
+                "state_chapter_id": None, "state_chapter_ord": None, "state_chapter_title": "",
+                "last_chapter_id": None, "last_chapter_ord": None, "last_chapter_title": "",
+                "in_selected_chapter": False, "pending_count": 0,
+            }
+        if target_cid is not None:
+            char_versions = _state_versions_for_work(conn, wid, target_cid, before=False)
+            for eid, version in char_versions.items():
+                meta = char_meta.get(eid)
+                if not meta:
+                    continue
+                meta["state"] = version.get("state") or {}
+                meta["state_chapter_id"] = version.get("chapter_id")
+                meta["state_chapter_ord"] = version.get("chapter_ord")
+                meta["state_chapter_title"] = version.get("chapter_title") or ""
+                meta["updated_at"] = max(meta["updated_at"], version.get("created_at") or 0)
+                if version.get("chapter_id") == target_cid:
+                    meta["in_selected_chapter"] = True
+            seen_cards = set()
+            for row in conn.execute(
+                "SELECT v.card_id,v.chapter_id,v.state_json,v.created_at,c.ord AS chapter_ord,c.title AS chapter_title "
+                "FROM production_card_versions v JOIN production_cards pc ON pc.id=v.card_id "
+                "JOIN chapters c ON c.id=v.chapter_id "
+                "WHERE pc.work_id=? AND pc.status='confirmed' AND c.deleted_at IS NULL AND v.stale=0 AND c.ord<=? "
+                "ORDER BY v.card_id,c.ord DESC,v.id DESC",
+                (wid, target_ord),
+            ):
+                cid_card = row["card_id"]
+                if cid_card in seen_cards or cid_card not in card_meta:
+                    continue
+                seen_cards.add(cid_card)
+                try:
+                    st = json.loads(row["state_json"] or "{}")
+                except Exception:
+                    st = {}
+                meta = card_meta[cid_card]
+                meta["state"] = st if isinstance(st, dict) else {}
+                meta["state_chapter_id"] = row["chapter_id"]
+                meta["state_chapter_ord"] = row["chapter_ord"]
+                meta["state_chapter_title"] = row["chapter_title"] or ""
+                meta["updated_at"] = max(meta["updated_at"], row["created_at"] or 0)
+                if row["chapter_id"] == target_cid:
+                    meta["in_selected_chapter"] = True
+        def _bump_appearance(meta, ch_id, ch_ord, ch_title):
+            if meta is None or ch_ord is None:
+                return
+            if meta["last_chapter_ord"] is None or ch_ord > meta["last_chapter_ord"]:
+                meta["last_chapter_id"] = ch_id
+                meta["last_chapter_ord"] = ch_ord
+                meta["last_chapter_title"] = ch_title or ""
+            if target_cid is not None and ch_id == target_cid:
+                meta["in_selected_chapter"] = True
+        for eid, meta in char_meta.items():
+            if meta["state_chapter_ord"] is not None:
+                _bump_appearance(meta, meta["state_chapter_id"], meta["state_chapter_ord"], meta["state_chapter_title"])
+        for cid_card, meta in card_meta.items():
+            if meta["state_chapter_ord"] is not None:
+                _bump_appearance(meta, meta["state_chapter_id"], meta["state_chapter_ord"], meta["state_chapter_title"])
+        for row in conn.execute(
+            "SELECT s.chapter_id,s.location_card_id,s.refs_json,c.ord AS chapter_ord,c.title AS chapter_title "
+            "FROM production_scenes s JOIN chapters c ON c.id=s.chapter_id "
+            "WHERE c.work_id=? AND c.deleted_at IS NULL AND s.stale=0", (wid,)
+        ):
+            ch_id, ch_ord, ch_title = row["chapter_id"], row["chapter_ord"], row["chapter_title"]
+            if row["location_card_id"] in card_meta:
+                _bump_appearance(card_meta[row["location_card_id"]], ch_id, ch_ord, ch_title)
+            try:
+                refs = json.loads(row["refs_json"] or "{}")
+            except Exception:
+                refs = {}
+            if isinstance(refs, dict):
+                for eid in refs.get("character_ids") or []:
+                    if isinstance(eid, int) and eid in char_meta:
+                        _bump_appearance(char_meta[eid], ch_id, ch_ord, ch_title)
+                for key in ("card_ids", "skill_ids", "item_ids", "location_ids", "rule_ids"):
+                    for cid_card in refs.get(key) or []:
+                        if isinstance(cid_card, int) and cid_card in card_meta:
+                            _bump_appearance(card_meta[cid_card], ch_id, ch_ord, ch_title)
+        for row in conn.execute(
+            "SELECT entity_id, COUNT(*) AS cnt FROM entity_state_proposals p "
+            "JOIN entities e ON e.id=p.entity_id WHERE e.work_id=? AND p.status='pending' GROUP BY entity_id", (wid,)
+        ):
+            if row["entity_id"] in char_meta:
+                char_meta[row["entity_id"]]["pending_count"] += row["cnt"]
+        for row in conn.execute(
+            "SELECT proposal_type,target_id,category,COUNT(*) AS cnt FROM production_proposals "
+            "WHERE work_id=? AND status='pending' GROUP BY proposal_type,target_id,category", (wid,)
+        ):
+            tid = row["target_id"]
+            if tid is None:
+                continue
+            if row["category"] == "character" or "character" in (row["proposal_type"] or ""):
+                if tid in char_meta:
+                    char_meta[tid]["pending_count"] += row["cnt"]
+            elif tid in card_meta:
+                card_meta[tid]["pending_count"] += row["cnt"]
     return {"work_id": wid, "chapters": chapters, "card_counts": counts,
             "pending_card_count": pending_cards, "settings": get_production_settings(wid, user_id),
-            "layout": get_production_layout(wid, user_id)}
+            "layout": get_production_layout(wid, user_id),
+            "resource_meta": {
+                "chapter_id": target_cid,
+                "characters": {str(k): v for k, v in char_meta.items()},
+                "cards": {str(k): v for k, v in card_meta.items()},
+            }}
 
 
 def get_chapter_production(chapter_id, user_id):

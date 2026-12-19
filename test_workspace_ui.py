@@ -177,7 +177,8 @@ def check_ux_optimization(page, output):
     saved_x = page.evaluate("sandboxData().nodes.find(n=>n.id==='ux-root').x")
     node.locator('.sandbox-node-title').click()
     assert page.evaluate("sandboxData().nodes.find(n=>n.id==='ux-root').x") == saved_x
-    page.evaluate('autoLayoutSandbox()')
+    page.evaluate("autoLayoutSandbox(); autoLayoutSandbox();")
+    assert page.locator('#toast .toast', has_text='布局已整理').count() == 1
     for theme in ('dark', 'light'):
         page.evaluate('theme => applyTheme(theme)', theme)
         page.screenshot(path=str(output / f'sandbox-{theme}.png'))
@@ -323,6 +324,7 @@ try:
         tree = page.locator('#productionResourceList')
         rules = tree.locator('[data-folder="rule"]')
         expect(tree.locator('.production-resource-tree-folder')).to_have_count(6)
+        expect(tree.locator('.production-empty-folders')).to_have_count(1)
         expect(tree.locator('.production-resource-row')).to_have_count(3)
         assert page.locator('#productionResourceTabs').count() == 0
         assert tree.evaluate('el => el.scrollWidth <= el.clientWidth')
@@ -361,7 +363,6 @@ try:
         expect(characters).to_be_focused()
         characters.press('Home')
         expect(root_item).to_be_focused()
-        tree.locator('[data-folder="skill"] .production-resource-tree-toggle').click()
         page.screenshot(path=str(output / 'resource-tree-1440.png'), animations='disabled')
         page.locator('#agentDocumentFiles').set_input_files(str(output / 'visual-import.docx'))
         expect(page.locator('.agent-document-chip')).to_contain_text('2 图')
@@ -400,13 +401,16 @@ try:
         page.get_by_role('button', name='关闭图片素材库', exact=True).click()
         page.set_viewport_size({'width': 1440, 'height': 900})
         with page.expect_download() as downloaded:
-            page.locator('#productionWorkspace button[title="导出创作素材包"]').click()
+            page.locator('#productionMoreMenu summary').click()
+            page.locator('#productionMoreMenu button[title="导出创作素材包"]').click()
         downloaded.value.save_as(output / 'creative-package.zip')
         with zipfile.ZipFile(output / 'creative-package.zip') as package:
             manifest = json.loads(package.read('manifest.json'))
             assert len(manifest['images']) == 3
             assert any(image['parent_image_ref'] == f'image:{image_id}' for image in manifest['images'])
         assert page.locator('.production-head-actions button[title="全书图片素材"]').count()==0
+        # Primary image thumbnail should render directly on character overview card
+        expect(page.locator(f'[data-resource-card="character:{entity["id"]}"] img[data-resource-image]')).to_be_visible()
         tree.get_by_role('button',name='展开林晚的图片',exact=True).click()
         expect(tree.locator('.production-resource-image-row')).to_have_count(2)
         image_row=tree.locator(f'[data-tree-key="image:{image_id}"]')
@@ -421,6 +425,7 @@ try:
         expect(page.locator('#resourceImageDescription')).to_have_value('冬季制服，深红外套')
         page.locator('#resourceImageEditor').get_by_role('button',name='保存修改',exact=True).click()
         expect(page.locator('#resourceImageMessage')).to_have_text('已保存')
+        page.locator('#productionInspector .canvas-rail-tab[data-rail-tab="ai"]').click()
         page.locator('.agent-document-chip').get_by_role('button',name='查看图片',exact=True).click()
         page.locator(f'#resourceImageGrid [data-resource-image-id="{image_id}"]').click()
         page.locator('#resourceImageEditor').get_by_role('button',name='保存修改',exact=True).click()
@@ -468,7 +473,7 @@ try:
         page.unroute('**/resource-images/generate',generate_candidate)
         for width in (1440,1024,390):
             page.set_viewport_size({'width':width,'height':844})
-            if width==390:
+            if width==390 and page.locator('#aiSide').is_visible():
                 page.locator('#aiSide button[title="收起"]').click()
             expect(page.locator('[data-inspector-panel="images"] #resourceImageEditor')).to_be_visible()
             assert page.evaluate('document.body.scrollWidth <= innerWidth')
@@ -522,21 +527,25 @@ try:
         expect(page.locator('#productionInspectorFooter')).to_be_visible()
         for width in (1440, 1024, 390):
             page.set_viewport_size({'width': width, 'height': 844})
-            if width == 390:
+            if width == 390 and page.locator('#aiSide').is_visible():
                 page.locator('#aiSide button[title="收起"]').click()
             page.wait_for_function("document.querySelector('#productionInspector').getBoundingClientRect().right <= innerWidth + 1")
             assert page.evaluate('document.body.scrollWidth <= innerWidth')
             footer = page.locator('#productionInspectorFooter').bounding_box()
             assert footer['y'] + footer['height'] <= 845
             if width == 390:
-                assert page.locator('.production-head').bounding_box()['height'] <= 115
+                assert page.locator('.production-head').bounding_box()['height'] <= 62
             page.screenshot(path=str(output / f'inspector-{width}.png'))
         page.locator('#productionInspector button[title="关闭详情"]').click()
-        page.locator('#productionCanonBtn').click()
+        page.locator('#productionMobileView').select_option('canon') if page.viewport_size['width'] <= 700 else page.locator('#productionCanonBtn').click()
         for width in (1920, 1024, 390):
             page.set_viewport_size({'width': width, 'height': 844})
             if page.locator('#productionWorkspace').evaluate("el => el.classList.contains('resources-closed')"):
-                page.locator('button[title="设定资源库"]').click()
+                if width <= 700:
+                    page.locator('#productionMoreMenu summary').click()
+                    page.locator('#productionMoreMenu .production-more-mobile-dir').click()
+                else:
+                    page.locator('#productionResourcesToggle').click()
             expect(tree).to_be_visible()
             assert tree.evaluate('el => el.scrollWidth <= el.clientWidth')
             assert page.evaluate('document.body.scrollWidth <= innerWidth')

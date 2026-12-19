@@ -146,22 +146,28 @@ def run_checks(page, output):
     page.evaluate('openProductionCanvas()')
     page.locator('#productionStateBtn').click()
     expect(page.locator('#productionCanvasViewport')).to_be_visible()
-    assert page.locator('.production-node.before .production-node-row').count() >= 12
     expect(page.locator('.production-zoombar')).to_be_hidden()
     expect(page.locator('.production-node.changes')).to_be_visible()
+    expect(page.locator('.production-node.before .unrecorded-chip').first).to_be_hidden()
     page.locator('.production-node.before summary').click()
-    expect(page.locator('.production-node.before .unrecorded-resources button').first).to_be_visible()
+    expect(page.locator('.production-node.before .unrecorded-chip').first).to_be_visible()
+    assert page.locator('.production-node.before .unrecorded-chip').count() >= 12
     page.screenshot(path=output / 'chapter-checklist.png', animations='disabled')
     page.locator('#chapterGraphSwitch').click()
     expect(page.locator('.production-zoombar')).to_be_visible()
+    expect(page.locator('.character-flow-graph')).to_be_visible()
     assert page.locator('#productionCanvas .production-canvas-toolbar').count() == 0
     for width in (1440,1100):
         page.set_viewport_size({'width':width,'height':900})
         page.evaluate("""() => { $('productionWorkspace').classList.add('resources-closed'); fitProductionCanvas(); }""")
+        page.wait_for_timeout(80)
         assert page.evaluate("""() => {
           const r=$('productionCanvasViewport').getBoundingClientRect();
-          return [...$('productionCanvas').querySelectorAll('.production-node')].every(n=>{const b=n.getBoundingClientRect();return b.left>=r.left-1 && b.right<=r.right+1 && b.bottom<=r.bottom+1;});
-        }"""), f'Fit did not contain all chapter nodes at {width}'
+          const g=$('productionCanvas').querySelector('.character-flow-graph');
+          if(!g) return false;
+          const b=g.getBoundingClientRect();
+          return b.left>=r.left-2 && b.right<=r.right+2;
+        }"""), f'Fit did not contain character flow graph at {width}'
         page.screenshot(path=str(output / f'chapter-canvas-{width}.png'))
     page.evaluate("setProductionZoomAt(1); $('productionCanvasViewport').scrollTo(180,80)")
     drift = page.evaluate("""() => {
@@ -171,6 +177,22 @@ def run_checks(page, output):
       return Math.max(Math.abs(after.left+px*productionZoom-x),Math.abs(after.top+py*productionZoom-y));
     }""")
     assert drift < 2, drift
+    # Verify canvas shortcuts: Alt+[/] chapter step, Alt+1/2/3 view switch, \ focus mode, ? shortcuts modal, toast dedupe
+    prev_cid = page.evaluate("productionChapterId")
+    page.keyboard.press('Alt+[')
+    page.wait_for_function("cid => productionChapterId !== cid", arg=prev_cid)
+    page.keyboard.press('Alt+]')
+    page.wait_for_function("cid => productionChapterId === cid", arg=prev_cid)
+    page.keyboard.press('Backslash')
+    expect(page.locator('#canvasFocusExitBtn')).to_be_visible()
+    page.keyboard.press('Backslash')
+    expect(page.locator('#canvasFocusExitBtn')).to_be_hidden()
+    page.keyboard.press('Shift+Slash')
+    expect(page.locator('#shortcutOverlay')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(page.locator('#shortcutOverlay')).to_be_hidden()
+    page.evaluate("showToast('重复测试','ok'); showToast('重复测试','ok');")
+    assert page.locator('#toast .toast', has_text='重复测试').count() == 1
     page.keyboard.press('ControlOrMeta+k')
     expect(page.locator('#commandOverlay')).to_be_visible()
     page.keyboard.press('Escape')
@@ -185,10 +207,20 @@ def run_checks(page, output):
 
     # Verify new studio ergonomics: tabbed settings, focus mode exit, Ctrl+K character jump + inline edit, plan Ctrl+F
     page.set_viewport_size({'width':1440,'height':900})
-    page.locator('#productionPlanBtn').click()
+    page.keyboard.press('Alt+2')
     expect(page.locator('#storyPlanSearch')).to_be_visible()
+    expect(page.locator('#storyPlanTreePane')).to_be_hidden()
     page.keyboard.press('ControlOrMeta+f')
     expect(page.locator('#storyPlanSearch')).to_be_focused()
+    page.locator('#storyPlanSearch').blur()
+    # Verify world sort & compact density toggle
+    page.keyboard.press('Alt+1')
+    expect(page.locator('#worldSortSelect')).to_be_visible()
+    page.locator('#worldSortSelect').select_option('appearance')
+    page.locator('.world-density-switch button', has_text='紧凑').click()
+    expect(page.locator('.overview-grid.density-compact')).to_be_visible()
+    page.locator('.world-density-switch button', has_text='卡片').click()
+    page.locator('#worldSortSelect').select_option('category')
 
     page.keyboard.press('ControlOrMeta+k')
     expect(page.locator('#commandOverlay')).to_be_visible()

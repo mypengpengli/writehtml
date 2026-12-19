@@ -34,6 +34,8 @@ async function openProductionResourceImage(type,id,imageId=null){
   if(!await guardResourceImageDraft())return;
   if(productionSelected?.type!==type||productionSelected.item?.id!==id){
     if(type==='character')await inspectProductionCharacter(id);else await inspectProductionCard(id);
+  } else if(typeof setCanvasRightTab==='function'){
+    setCanvasRightTab('inspector');
   }
   if(productionSelected?.type!==type||productionSelected.item?.id!==id)return;
   await selectInspectorTab('images');
@@ -298,6 +300,7 @@ function openResourceImageGalleryFromInspector(imageId=null){if(productionSelect
 async function refreshResourceImageSurfaces(){
   clearEntityImageCache();await loadWikiEntities();
   await loadProductionResourceImages();renderProductionResources();
+  if(typeof productionSection!=='undefined'&&productionSection==='canon'&&typeof renderProductionOverview==='function')renderProductionOverview();
   if(inspectorTab==='images'&&productionSelected&&(!$('resourceImageOverlay')||$('resourceImageOverlay').classList.contains('hidden'))){
     if(resourceImageInline&&!resourceImageDirty&&!resourceImageGeneration){const selectedId=resourceImageSelected?.id;await loadResourceImageGallery();if(selectedId)await selectResourceImage(selectedId);}
     else if(!resourceImageInline)await renderResourceImageInspector();
@@ -307,7 +310,7 @@ async function refreshResourceImageSurfaces(){
 async function downloadCreativePackage(){
   if(!currentWorkId)return;
   if(resourceImageDirty){showToast('请先保存图片信息，再导出素材包','err');return;}
-  try{if(!await saveNow())return;await flushProductionLayoutSave();await productionSaveQueue.wait();
+  try{if(!await saveNow())return;await productionSaveQueue.wait();
     if(productionSelected?.type==='card'&&$('productionCardName')?.value.trim()&&!await saveProductionCardFromInspector(true)){showToast('设定尚未同步，已停止导出','err');return;}
     if(productionSelected?.type==='story_plan'&&!await saveStoryPlanFromInspector(true))return;
     const response=await fetch(`/api/works/${currentWorkId}/creative-package`,{headers:{Authorization:'Bearer '+token}});if(!response.ok)throw new Error(await responseError(response));

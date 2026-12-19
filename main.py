@@ -937,6 +937,20 @@ async def move_story_plan(plan_id: int, request: Request):
     ))
 
 
+@app.post("/api/works/{wid}/story-plan/reorder")
+async def reorder_story_plan(wid: int, request: Request):
+    body = await request.json()
+    parent_id = body.get("parent_id")
+    if parent_id is not None:
+        try:
+            parent_id = int(parent_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "上级节点编号无效")
+    return _story_plan_error(db.reorder_story_plan_siblings(
+        wid, _auth(request), parent_id, body.get("ids"),
+    ))
+
+
 @app.post("/api/story-plan/{plan_id}/chapter")
 async def get_or_create_story_plan_chapter(plan_id: int, request: Request):
     return _story_plan_error(db.get_or_create_story_plan_chapter(plan_id, _auth(request)))
@@ -1231,7 +1245,8 @@ def _production_error(result):
 
 @app.get("/api/works/{wid}/production")
 async def get_production_overview(wid: int, request: Request):
-    return _production_error(db.get_production_overview(wid, _auth(request)))
+    chapter_id = _qparam_int(request, "chapter_id")
+    return _production_error(db.get_production_overview(wid, _auth(request), chapter_id=chapter_id))
 
 
 @app.get("/api/chapters/{cid}/production")
